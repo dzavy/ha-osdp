@@ -101,14 +101,24 @@ def _port_schema(ports: list[SelectOptionDict], defaults: dict[str, Any]) -> dic
     }
 
 
-def _valid_scbk(value: str | None) -> bool:
+# libosdp refuses these when the secure channel is enforced: all zeros, and
+# SCBK-D, the well-known default key used only for initial key setup.
+_REJECTED_SCBKS = {bytes(16), bytes(range(0x30, 0x40))}
+
+
+def _scbk_error(value: str | None) -> str | None:
+    """Return a form error key for an invalid SCBK, or None if it is usable."""
     if not value:
-        return True
+        return None
     try:
-        bytes.fromhex(value)
+        key = bytes.fromhex(value)
     except ValueError:
-        return False
-    return len(value) == SCBK_HEX_LENGTH
+        return "invalid_scbk"
+    if len(value) != SCBK_HEX_LENGTH:
+        return "invalid_scbk"
+    if key in _REJECTED_SCBKS:
+        return "weak_scbk"
+    return None
 
 
 class OSDPConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -249,8 +259,8 @@ class OSDPOptionsFlowHandler(OptionsFlow):
             scbk = (user_input.get(CONF_SCBK) or "").strip().replace(" ", "")
             if any(r[CONF_ADDRESS] == address for r in readers):
                 errors[CONF_ADDRESS] = "duplicate"
-            elif not _valid_scbk(scbk):
-                errors[CONF_SCBK] = "invalid_scbk"
+            elif scbk_error := _scbk_error(scbk):
+                errors[CONF_SCBK] = scbk_error
             else:
                 reader = {
                     CONF_ADDRESS: address,
@@ -312,8 +322,8 @@ class OSDPOptionsFlowHandler(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             scbk = (user_input.get(CONF_SCBK) or "").strip().replace(" ", "")
-            if not _valid_scbk(scbk):
-                errors[CONF_SCBK] = "invalid_scbk"
+            if scbk_error := _scbk_error(scbk):
+                errors[CONF_SCBK] = scbk_error
             else:
                 current[CONF_NAME] = (
                     user_input.get(CONF_NAME) or f"OSDP Reader {self._edit_address}"

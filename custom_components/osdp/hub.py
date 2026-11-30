@@ -35,14 +35,42 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+# libosdp's own messages are routed here (see ``setup_libosdp_logging``), so
+# they can be tuned with ``logger: logs: osdp: debug``.
+_LIB_LOGGER = logging.getLogger("osdp")
 
 # OSDP keypad encoding: '*' is sent as 0x7F and '#' as 0x0D.
 _KEYPAD_MAP = {0x7F: "*", 0x0D: "#"}
 
+_LIB_TO_PY_LEVEL = {
+    osdp.LogLevel.Emergency: logging.CRITICAL,
+    osdp.LogLevel.Alert: logging.CRITICAL,
+    osdp.LogLevel.Critical: logging.CRITICAL,
+    osdp.LogLevel.Error: logging.ERROR,
+    osdp.LogLevel.Warning: logging.WARNING,
+    osdp.LogLevel.Notice: logging.INFO,
+    osdp.LogLevel.Info: logging.INFO,
+    osdp.LogLevel.Debug: logging.DEBUG,
+}
 
-def _libosdp_log_level() -> int:
-    """Map this integration's effective log level onto libosdp's."""
-    level = _LOGGER.getEffectiveLevel()
+
+def _libosdp_log_handler(
+    pd_address: int, level: osdp.LogLevel, message: str, file: str, line: int
+) -> None:
+    """Forward a libosdp log message to Python logging (runs on libosdp's thread)."""
+    if pd_address >= 0:
+        message = f"PD {pd_address}: {message}"
+    _LIB_LOGGER.log(_LIB_TO_PY_LEVEL.get(level, logging.WARNING), "%s", message)
+
+
+def setup_libosdp_logging() -> None:
+    """Send libosdp's log output (process wide) to Home Assistant's log."""
+    osdp.set_log_handler(_libosdp_log_handler)
+
+
+def _libosdp_log_level() -> osdp.LogLevel:
+    """libosdp filters messages itself; only ask for what the ``osdp`` logger shows."""
+    level = _LIB_LOGGER.getEffectiveLevel()
     if level <= logging.DEBUG:
         return osdp.LogLevel.Debug
     if level <= logging.INFO:
@@ -50,6 +78,10 @@ def _libosdp_log_level() -> int:
     if level <= logging.WARNING:
         return osdp.LogLevel.Warning
     return osdp.LogLevel.Error
+
+
+class OSDPSetupError(Exception):
+    """libosdp refused the reader configuration."""
 
 
 @dataclass(frozen=True)
@@ -108,7 +140,20 @@ def _vendor_name(vendor_code: int) -> str:
     return oui
 
 
-def _format_identity(pd_id: Any) -> ReaderIdentity:
+def _has_identity(pd_id: osdp.PdId) -> bool:
+    """libosdp reports all-zero identity until the reader has sent its PDID."""
+    return any(
+        (
+            pd_id.version,
+            pd_id.model,
+            pd_id.vendor_code,
+            pd_id.serial_number,
+            pd_id.firmware_version,
+        )
+    )
+
+
+def _format_identity(pd_id: osdp.PdId) -> ReaderIdentity:
     """Turn a libosdp PdId into display strings (blocking: may do OUI lookup)."""
     serial_number = pd_id.serial_number
     if serial_number < 0:
@@ -124,15 +169,16 @@ def _format_identity(pd_id: Any) -> ReaderIdentity:
     )
 
 
-class SerialChannel(osdp.Channel):
+class ReconnectingSerialChannel(osdp.Channel):
     """osdp.Channel over pyserial that survives the adapter being unplugged.
 
-    libosdp calls read/write/flush from its own thread. Any I/O error closes the
-    port; the coordinator then calls ``reopen`` periodically from the executor.
+    Unlike ``osdp.SerialChannel``, an I/O error doesn't propagate into libosdp's
+    refresh thread: the port is closed, reads return nothing and writes return 0
+    (libosdp then offers the packet again), and the coordinator calls ``reopen``
+    periodically from the executor.
     """
 
     def __init__(self, device: str, speed: int) -> None:
-        super().__init__()
         self._device = device
         self._speed = speed
         self._lock = threading.Lock()
@@ -183,27 +229,32 @@ class SerialChannel(osdp.Channel):
             if self._dev is None:
                 return b""
             try:
-                return self._dev.read(max_read)
+                return bytes(self._dev.read(max_read))
             except (serial.SerialException, OSError) as exc:
                 self._fail(exc)
                 return b""
 
     def write(self, data: bytes) -> int:
+        """Write all of ``data`` and return its length, or 0 to have it retried."""
         with self._lock:
             if self._dev is None:
                 return 0
             try:
-                return self._dev.write(data) or 0
+                written = self._dev.write(data) or 0
             except (serial.SerialException, OSError) as exc:
                 self._fail(exc)
                 return 0
+            # libosdp treats writes as all or nothing: a partial write would
+            # drop the packet, so report it as not taken and let it retry.
+            return written if written == len(data) else 0
 
     def flush(self) -> None:
+        """Discard unread input (libosdp resynchronising on the bus)."""
         with self._lock:
             if self._dev is None:
                 return
             try:
-                self._dev.flush()
+                self._dev.reset_input_buffer()
             except (serial.SerialException, OSError) as exc:
                 self._fail(exc)
 
@@ -219,7 +270,7 @@ class OSDPHub:
         self.readers: list[ReaderConfig] = [
             ReaderConfig.from_dict(r) for r in entry.options.get(CONF_READERS, [])
         ]
-        self.channel = SerialChannel(self.port, self.baudrate)
+        self.channel = ReconnectingSerialChannel(self.port, self.baudrate)
         self.cp: osdp.ControlPanel | None = None
         # Identity is static; cache it once read so we don't redo the lookup.
         self._identities: dict[int, ReaderIdentity] = {}
@@ -233,29 +284,36 @@ class OSDPHub:
     def start(self) -> None:
         """Open the port and start the ControlPanel (blocking).
 
-        Raises serial.SerialException / OSError if the port can't be opened.
+        Raises serial.SerialException / OSError if the port can't be opened and
+        OSDPSetupError if libosdp rejects the reader configuration.
         """
         self.channel.open()
         if not self.readers:
             return
         pd_infos = [
             osdp.PDInfo(
-                r.address,
-                self.channel,
+                address=r.address,
+                channel=self.channel,
                 scbk=bytes.fromhex(r.scbk) if r.scbk else None,
                 name=r.name,
                 flags=[osdp.LibFlag.EnforceSecure] if r.scbk else [],
+                baud_rate=self.baudrate,
             )
             for r in self.readers
         ]
-        self.cp = osdp.ControlPanel(pd_infos, _libosdp_log_level(), self._event_handler)
+        try:
+            self.cp = osdp.ControlPanel(
+                pd_infos, _libosdp_log_level(), self._event_handler
+            )
+        except Exception as exc:  # libosdp raises a bare Exception
+            raise OSDPSetupError(str(exc)) from exc
         self.cp.start()
 
     def stop(self) -> None:
         """Stop the ControlPanel thread and close the port (blocking)."""
         if self.cp is not None:
             try:
-                self.cp.stop()
+                self.cp.teardown()
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("Error stopping OSDP ControlPanel: %s", exc)
             self.cp = None
@@ -263,25 +321,25 @@ class OSDPHub:
 
     # -------------------------------------------------------------------- events
 
-    def _event_handler(self, pd_index: int, event: dict) -> int:
-        """Called by libosdp on its own thread; hand off to the event loop."""
+    def _event_handler(self, address: int, event: osdp.Event) -> int:
+        """Called by libosdp on its own thread; hand off to the event loop.
+
+        Any exception here would surface inside libosdp, so none may escape.
+        """
         try:
-            address = self.readers[pd_index].address
-        except IndexError:
-            _LOGGER.warning("Event for unknown PD index %s: %s", pd_index, event)
-            return 0
-        # libosdp also queues every event for its polling get_event() API, which
-        # we don't use; drain it so the queue doesn't grow forever.
-        if self.cp is not None:
-            try:
-                self.cp.event_queue[pd_index].get_nowait()
-            except Exception:  # noqa: BLE001
-                pass
-        self.hass.loop.call_soon_threadsafe(self._async_handle_event, address, event)
+            # libosdp also queues every event for its polling get_event() API,
+            # which we don't use; drain it so the queue doesn't grow forever.
+            if self.cp is not None:
+                self.cp.get_event(address, timeout=-1)
+            self.hass.loop.call_soon_threadsafe(
+                self._async_handle_event, address, event
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Failed to dispatch OSDP event %s", event)
         return 0
 
     @callback
-    def _async_handle_event(self, address: int, event: dict) -> None:
+    def _async_handle_event(self, address: int, event: osdp.Event) -> None:
         """Process a PD event on the event loop."""
         _LOGGER.debug("Reader %s event: %s", address, event)
         devreg = dr.async_get(self.hass)
@@ -293,31 +351,27 @@ class OSDPHub:
 
         run_as = self.entry.options.get(CONF_RUN_AS_USER)
         ctx = Context(user_id=run_as) if run_as else Context()
-        kind = event.get("event")
-
-        if kind == osdp.Event.CardRead:
-            tag_id = str(struct.unpack(">L", event["data"])[0])
+        if isinstance(event, osdp.events.CardRead):
+            tag_id = str(struct.unpack(">L", event.data)[0])
             payload = {
                 "type": EVENT_TYPE_TAG_SCANNED,
                 "tag_id": tag_id,
                 "device_id": device.id,
                 "address": address,
-                "reader_no": event.get("reader_no", 0),
+                "reader_no": event.reader_no,
             }
             self.hass.async_create_task(
                 tag.async_scan_tag(self.hass, tag_id, device.id, ctx),
                 eager_start=True,
             )
-        elif kind == osdp.Event.KeyPress:
-            keys = "".join(
-                _KEYPAD_MAP.get(b, chr(b)) for b in event.get("data", b"")
-            )
+        elif isinstance(event, osdp.events.KeyPress):
+            keys = "".join(_KEYPAD_MAP.get(b, chr(b)) for b in event.data)
             payload = {
                 "type": EVENT_TYPE_KEYPRESS,
                 "keys": keys,
                 "device_id": device.id,
                 "address": address,
-                "reader_no": event.get("reader_no", 0),
+                "reader_no": event.reader_no,
             }
         else:
             return
@@ -330,7 +384,11 @@ class OSDPHub:
     # ------------------------------------------------------------------- polling
 
     def poll(self) -> BusState:
-        """Collect bus state (blocking: takes the libosdp lock, may reopen port)."""
+        """Collect bus state (blocking: may reopen the serial port).
+
+        libosdp tracks online / secure-channel state and reader identity from its
+        own notifications, so reading them is cheap and takes no lock.
+        """
         if not self.channel.is_open and not self.channel.reopen():
             return BusState(connected=False)
 
@@ -353,11 +411,8 @@ class OSDPHub:
             if sc_status & (1 << idx):
                 state.secure.add(reader.address)
             if reader.address not in self._identities:
-                try:
-                    pd_id = cp.get_pd_id(reader.address)
-                except Exception:  # noqa: BLE001 - libosdp raises if no PDID yet
-                    continue
-                if pd_id is not None:
+                pd_id = cp.get_pd_id(reader.address)
+                if _has_identity(pd_id):
                     self._identities[reader.address] = _format_identity(pd_id)
 
         state.identities = dict(self._identities)
@@ -365,7 +420,7 @@ class OSDPHub:
 
     # ------------------------------------------------------------------ commands
 
-    def submit_command(self, address: int, command: dict) -> bool:
+    def submit_command(self, address: int, command: osdp.Command) -> bool:
         """Queue a command for a reader (blocking: takes the libosdp lock)."""
         if self.cp is None:
             return False

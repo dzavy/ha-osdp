@@ -100,6 +100,12 @@ async def test_add_reader_applies_immediately(hass, mock_osdp, config_entry) -> 
     )
     assert result["errors"] == {CONF_SCBK: "invalid_scbk"}
 
+    for weak in ("00" * 16, "303132333435363738393A3B3C3D3E3F"):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_ADDRESS: 5, CONF_SCBK: weak}
+        )
+        assert result["errors"] == {CONF_SCBK: "weak_scbk"}
+
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {CONF_ADDRESS: 5, CONF_NAME: "Garage", CONF_SCBK: "00112233445566778899aabbccddeeff"},

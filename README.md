@@ -66,7 +66,7 @@ triggers work. The device trigger *Tag scanned* / *Key pressed* and the
 | `osdp.beep` | Sound the buzzer (`on_time`, `off_time`, `repeat`). |
 | `osdp.set_output` | Switch a reader output (e.g. a door strike), optionally for a `duration`. |
 
-Durations are limited to 25.5 s by the protocol encoding.
+`duration` can be up to 6553.5 s; blink and beep on/off times are limited to 25.5 s by the protocol encoding.
 
 Example: grant access for a known tag.
 
@@ -96,8 +96,9 @@ automation:
 
 ## Troubleshooting
 
-- Enable debug logging for `custom_components.osdp` to see every reader event.
-  This also raises libosdp's own log level.
+- Enable debug logging for `custom_components.osdp` to see every reader event,
+  and for `osdp` to see libosdp's own protocol log. Reload the integration after
+  changing the `osdp` level; libosdp reads it when the bus starts.
 - **Download diagnostics** from the integration entry shows port state, online
   readers and reported identities, with keys redacted.
 
