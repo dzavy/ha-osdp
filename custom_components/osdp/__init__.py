@@ -7,7 +7,7 @@ import logging
 import serial
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -30,7 +30,7 @@ from .const import (
     reader_identifier,
 )
 from .coordinator import OSDPConfigEntry, OSDPCoordinator, OSDPRuntimeData
-from .hub import OSDPHub
+from .hub import OSDPHub, OSDPSetupError, setup_libosdp_logging
 from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,7 +39,8 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up integration-wide actions."""
+    """Set up integration-wide actions and libosdp logging."""
+    setup_libosdp_logging()
     async_setup_services(hass)
     return True
 
@@ -55,6 +56,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: OSDPConfigEntry) -> bool
             translation_domain=DOMAIN,
             translation_key="cannot_open_port",
             translation_placeholders={"port": hub.port, "error": str(exc)},
+        ) from exc
+    except OSDPSetupError as exc:
+        await hass.async_add_executor_job(hub.stop)
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="cannot_start_bus",
+            translation_placeholders={"error": str(exc)},
         ) from exc
 
     _async_register_devices(hass, entry, hub)

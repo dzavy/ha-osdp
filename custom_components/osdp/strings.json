@@ -88,7 +88,8 @@
     },
     "error": {
       "duplicate": "A reader with this address already exists.",
-      "invalid_scbk": "The key must be exactly 32 hexadecimal characters."
+      "invalid_scbk": "The key must be exactly 32 hexadecimal characters.",
+      "weak_scbk": "This key can't be used: all zeros and the default key SCBK-D (303132…3F) are rejected. Use a key unique to this reader."
     }
   },
   "entity": {
@@ -140,6 +141,9 @@
   "exceptions": {
     "cannot_open_port": {
       "message": "Cannot open serial port {port}: {error}"
+    },
+    "cannot_start_bus": {
+      "message": "The OSDP bus could not be started with the configured readers: {error}"
     },
     "unknown_device": {
       "message": "Device {device_id} not found."

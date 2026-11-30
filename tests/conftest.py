@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
+import osdp
+from osdp._marshal import encode_command, encode_event
 import pytest
 
 from homeassistant.core import HomeAssistant
@@ -29,19 +31,21 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
-class FakeControlPanel:
-    """Stand-in for osdp.ControlPanel that records what it was given."""
+class FakeControlPanel(osdp.ControlPanel):
+    """A real libosdp ControlPanel whose bus thread is not started.
+
+    The C context is created from the integration's PDInfos, commands go
+    through libosdp's own encoder, and events/notifications are fed through its
+    real event path (``deliver``), so the tests exercise the 4.x API itself.
+    """
 
     instances: list[FakeControlPanel] = []
 
-    def __init__(self, pd_infos, log_level, handler):
+    def __init__(self, pd_infos, log_level=osdp.LogLevel.Info, event_handler=None):
+        super().__init__(pd_infos, log_level, event_handler)
         self.pd_infos = pd_infos
-        self.handler = handler
         self.started = False
-        self.status_mask = 0
-        self.sc_mask = 0
-        self.commands: list[tuple[int, dict]] = []
-        self.event_queue = [MagicMock() for _ in pd_infos]
+        self.commands: list[tuple[int, osdp.Command]] = []
         FakeControlPanel.instances.append(self)
 
     def start(self):
@@ -50,24 +54,37 @@ class FakeControlPanel:
     def stop(self):
         self.started = False
 
-    def status(self):
-        return self.status_mask
-
-    def sc_status(self):
-        return self.sc_mask
-
-    def get_pd_id(self, address):
-        pd_id = MagicMock()
-        pd_id.version = 1
-        pd_id.model = 2
-        pd_id.vendor_code = 0x2B1A00
-        pd_id.serial_number = 0x04030201
-        pd_id.firmware_version = 0x010203
-        return pd_id
-
-    def submit_command(self, address, cmd):
-        self.commands.append((address, cmd))
+    def submit_command(self, address, command):
+        encode_command(command)  # raises if libosdp can't encode it
+        self.commands.append((address, command))
         return True
+
+    # -- test helpers: feed events the way libosdp's C layer does --------------
+
+    def deliver(self, address: int, event: osdp.Event) -> None:
+        self._internal_event_handler(self.pd_addr.index(address), encode_event(event))
+
+    def set_online(self, address: int, online: bool = True) -> None:
+        self.deliver(
+            address,
+            osdp.events.Notification(
+                type=osdp.NotificationType.PeripheralDeviceStatus, online=online
+            ),
+        )
+
+    def set_secure(self, address: int, active: bool = True) -> None:
+        self.deliver(
+            address,
+            osdp.events.Notification(
+                type=osdp.NotificationType.SecureChannelStatus, active=active
+            ),
+        )
+
+    def report_identity(self, address: int, **ident: int) -> None:
+        self.deliver(
+            address,
+            osdp.events.Notification(type=osdp.NotificationType.PdId, **ident),
+        )
 
 
 @pytest.fixture

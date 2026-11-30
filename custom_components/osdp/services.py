@@ -28,23 +28,25 @@ ATTR_OUTPUT = "output"
 ATTR_STATE = "state"
 
 LED_COLORS = {
-    "off": osdp.CommandLEDColor.Black,
-    "red": osdp.CommandLEDColor.Red,
-    "green": osdp.CommandLEDColor.Green,
-    "amber": osdp.CommandLEDColor.Amber,
-    "blue": osdp.CommandLEDColor.Blue,
-    "magenta": osdp.CommandLEDColor.Magenta,
-    "cyan": osdp.CommandLEDColor.Cyan,
-    "white": osdp.CommandLEDColor.White,
+    "off": osdp.LEDColor.Black,
+    "red": osdp.LEDColor.Red,
+    "green": osdp.LEDColor.Green,
+    "amber": osdp.LEDColor.Amber,
+    "blue": osdp.LEDColor.Blue,
+    "magenta": osdp.LEDColor.Magenta,
+    "cyan": osdp.LEDColor.Cyan,
+    "white": osdp.LEDColor.White,
 }
 
-# OSDP timings are in units of 100 ms and (in the libosdp binding) one byte.
-_MAX_TICKS = 255
-_MAX_SECONDS = _MAX_TICKS / 10
-_MAX_MS = _MAX_TICKS * 100
+# OSDP timings are in units of 100 ms. Blink on/off phases and buzzer timings
+# are one byte; LED and output timers are two bytes.
+_MAX_PHASE_TICKS = 0xFF
+_MAX_TIMER_TICKS = 0xFFFF
+_MAX_MS = _MAX_PHASE_TICKS * 100
+_MAX_DURATION_S = _MAX_TIMER_TICKS / 10
 
 _TIME_MS = vol.All(vol.Coerce(int), vol.Range(min=0, max=_MAX_MS))
-_DURATION_S = vol.All(vol.Coerce(float), vol.Range(min=0.1, max=_MAX_SECONDS))
+_DURATION_S = vol.All(vol.Coerce(float), vol.Range(min=0.1, max=_MAX_DURATION_S))
 
 SET_LED_SCHEMA = vol.Schema(
     {
@@ -85,8 +87,12 @@ SET_OUTPUT_SCHEMA = vol.Schema(
 )
 
 
-def _ticks(ms: float) -> int:
-    return max(0, min(_MAX_TICKS, round(ms / 100)))
+def _ticks(ms: float, limit: int = _MAX_PHASE_TICKS) -> int:
+    return max(0, min(limit, round(ms / 100)))
+
+
+def _timer_ticks(seconds: float) -> int:
+    return max(1, _ticks(seconds * 1000, _MAX_TIMER_TICKS))
 
 
 def _resolve(hass: HomeAssistant, device_id: str):
@@ -115,7 +121,7 @@ def _resolve(hass: HomeAssistant, device_id: str):
     )
 
 
-async def _submit(hass: HomeAssistant, device_id: str, command: dict) -> None:
+async def _submit(hass: HomeAssistant, device_id: str, command: osdp.Command) -> None:
     hub, address = _resolve(hass, device_id)
     coordinator = hub.entry.runtime_data.coordinator
     if coordinator.data is None or address not in coordinator.data.online:
@@ -135,46 +141,49 @@ async def _submit(hass: HomeAssistant, device_id: str, command: dict) -> None:
 
 async def _async_set_led(call: ServiceCall) -> None:
     data = call.data
-    on_color = LED_COLORS[data[ATTR_COLOR]]
-    off_color = LED_COLORS[data[ATTR_OFF_COLOR]]
-    on_time, off_time = data[ATTR_ON_TIME], data[ATTR_OFF_TIME]
-    if not on_time and not off_time:
-        # Steady colour: OSDP expresses this as on_time > 0 and off_time == 0.
-        on_count, off_count = 1, 0
-    else:
-        on_count, off_count = _ticks(on_time), _ticks(off_time)
-
-    command = {
-        "command": osdp.Command.LED,
-        "reader": 0,
-        "led_number": data[ATTR_LED_NUMBER],
-        "on_color": on_color,
-        "off_color": off_color,
-        "on_count": on_count,
-        "off_count": off_count,
+    colors = {
+        "on_color": LED_COLORS[data[ATTR_COLOR]],
+        "off_color": LED_COLORS[data[ATTR_OFF_COLOR]],
     }
+    on_count = _ticks(data[ATTR_ON_TIME])
+    off_count = _ticks(data[ATTR_OFF_TIME])
+    if not on_count and not off_count:
+        # Steady colour: OSDP expresses this as on_count > 0 and off_count == 0.
+        on_count = 1
+
     if ATTR_DURATION in data:
         # Temporary state, reverts to the permanent state when the timer expires.
-        command.update(
-            temporary=True,
-            control_code=2,
-            timer_count=_ticks(data[ATTR_DURATION] * 1000),
+        command = osdp.commands.LED(
+            led_number=data[ATTR_LED_NUMBER],
+            temporary=osdp.commands.TemporaryLEDParams(
+                control_code=osdp.TemporaryLEDControlCode.Set,
+                on_count=on_count,
+                off_count=off_count,
+                timer_count=_timer_ticks(data[ATTR_DURATION]),
+                **colors,
+            ),
         )
     else:
-        command.update(temporary=False, control_code=1)
+        command = osdp.commands.LED(
+            led_number=data[ATTR_LED_NUMBER],
+            permanent=osdp.commands.PermanentLEDParams(
+                control_code=osdp.PermanentLEDControlCode.Set,
+                on_count=on_count,
+                off_count=off_count,
+                **colors,
+            ),
+        )
     await _submit(call.hass, data[ATTR_DEVICE_ID], command)
 
 
 async def _async_beep(call: ServiceCall) -> None:
     data = call.data
-    command = {
-        "command": osdp.Command.Buzzer,
-        "reader": 0,
-        "control_code": 2,  # default tone
-        "on_count": max(1, _ticks(data[ATTR_ON_TIME])),
-        "off_count": _ticks(data[ATTR_OFF_TIME]),
-        "rep_count": data[ATTR_REPEAT],
-    }
+    command = osdp.commands.Buzzer(
+        control_code=osdp.BuzzerControlCode.DefaultTone,
+        on_count=max(1, _ticks(data[ATTR_ON_TIME])),
+        off_count=_ticks(data[ATTR_OFF_TIME]),
+        rep_count=data[ATTR_REPEAT],
+    )
     await _submit(call.hass, data[ATTR_DEVICE_ID], command)
 
 
@@ -182,19 +191,24 @@ async def _async_set_output(call: ServiceCall) -> None:
     data = call.data
     state: bool = data[ATTR_STATE]
     if ATTR_DURATION in data:
-        # 5: temporary on, then off; 6: temporary off, then on.
-        control_code = 5 if state else 6
-        timer = _ticks(data[ATTR_DURATION] * 1000)
+        # Switch for the duration, then revert.
+        control_code = (
+            osdp.OutputControlCode.TemporaryOn
+            if state
+            else osdp.OutputControlCode.TemporaryOff
+        )
+        timer = _timer_ticks(data[ATTR_DURATION])
     else:
-        # 4: permanent on, 3: permanent off; both cancel a running timer.
-        control_code = 4 if state else 3
+        # Switch permanently, cancelling any running timer.
+        control_code = (
+            osdp.OutputControlCode.PermanentOn
+            if state
+            else osdp.OutputControlCode.PermanentOff
+        )
         timer = 0
-    command = {
-        "command": osdp.Command.Output,
-        "output_no": data[ATTR_OUTPUT],
-        "control_code": control_code,
-        "timer_count": timer,
-    }
+    command = osdp.commands.Output(
+        output_no=data[ATTR_OUTPUT], control_code=control_code, timer_count=timer
+    )
     await _submit(call.hass, data[ATTR_DEVICE_ID], command)
 
 
