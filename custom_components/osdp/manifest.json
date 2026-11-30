@@ -16,8 +16,8 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/dzavy/ha-osdp/issues",
   "requirements": [
-    "libosdp>=3.2.0",
+    "libosdp>=3.2.0,<4",
     "ouilookup>=0.3.1"
   ],
-  "version": "0.5.0"
+  "version": "0.5.1"
 }
