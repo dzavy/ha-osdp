@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import secrets
 from typing import Any
 
 import serial
@@ -11,12 +13,16 @@ import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -29,26 +35,36 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .card_format import CARD_FORMATS, DEFAULT_CARD_FORMAT
 from .const import (
     COMMON_BAUDRATES,
     CONF_ADDRESS,
     CONF_BAUDRATE,
+    CONF_CARD_FORMAT,
     CONF_CONTROLLER_NAME,
+    CONF_DOOR,
+    CONF_INSTALL_MODE,
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
-    CONF_RUN_AS_USER,
     CONF_SCBK,
     DEFAULT_BAUDRATE,
     DEFAULT_CONTROLLER_NAME,
     DOMAIN,
+    DOOR_DOMAINS,
     MAX_ADDRESS,
     MIN_ADDRESS,
     SCBK_HEX_LENGTH,
 )
+from .hub import KeyChangeError
+
+_LOGGER = logging.getLogger(__name__)
 
 BY_ID_DIR = "/dev/serial/by-id"
 CONF_READER = "reader"
+# Form-only fields (not stored).
+CONF_GENERATE_SCBK = "generate_scbk"
+CONF_INSTALL_KEY = "install_key"
 
 
 def _list_ports() -> list[SelectOptionDict]:
@@ -121,10 +137,76 @@ def _scbk_error(value: str | None) -> str | None:
     return None
 
 
+def _generate_scbk() -> str:
+    """A new random key, as 32 upper-case hex characters."""
+    while (key := secrets.token_bytes(SCBK_HEX_LENGTH // 2)) in _REJECTED_SCBKS:
+        pass
+    return key.hex().upper()
+
+
+def _reader_fields() -> dict:
+    """Form fields shared by the add and edit reader steps."""
+    return {
+        vol.Optional(CONF_NAME): TextSelector(),
+        vol.Optional(CONF_SCBK): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        ),
+        vol.Optional(CONF_GENERATE_SCBK, default=False): BooleanSelector(),
+        vol.Optional(CONF_INSTALL_KEY, default=False): BooleanSelector(),
+        vol.Optional(CONF_DOOR): EntitySelector(
+            EntitySelectorConfig(domain=DOOR_DOMAINS)
+        ),
+        vol.Required(CONF_CARD_FORMAT, default=DEFAULT_CARD_FORMAT): SelectSelector(
+            SelectSelectorConfig(
+                options=CARD_FORMATS,
+                translation_key=CONF_CARD_FORMAT,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
+    }
+
+
+def _form_scbk(user_input: dict[str, Any]) -> tuple[str, str | None]:
+    """The key a submitted form asks for (generated if requested), and any error."""
+    if user_input.get(CONF_GENERATE_SCBK):
+        return _generate_scbk(), None
+    scbk = (user_input.get(CONF_SCBK) or "").strip().replace(" ", "").upper()
+    if error := _scbk_error(scbk):
+        return scbk, error
+    if user_input.get(CONF_INSTALL_KEY) and not scbk:
+        return scbk, "key_required"
+    return scbk, None
+
+
+def _redisplay(user_input: dict[str, Any], scbk: str) -> dict[str, Any]:
+    """Form values to show again after an error, keeping a generated key."""
+    return {**user_input, CONF_SCBK: scbk, CONF_GENERATE_SCBK: False}
+
+
+def _apply_reader_fields(
+    reader: dict[str, Any], user_input: dict[str, Any], scbk: str, install_mode: bool
+) -> dict[str, Any]:
+    """Update a reader's stored options from a submitted add/edit form."""
+    address = reader[CONF_ADDRESS]
+    reader[CONF_NAME] = user_input.get(CONF_NAME) or f"OSDP Reader {address}"
+    reader[CONF_CARD_FORMAT] = user_input.get(CONF_CARD_FORMAT, DEFAULT_CARD_FORMAT)
+    for key, value in (
+        (CONF_SCBK, scbk),
+        (CONF_DOOR, user_input.get(CONF_DOOR)),
+        (CONF_INSTALL_MODE, bool(scbk) and install_mode),
+    ):
+        if value:
+            reader[key] = value
+        else:
+            reader.pop(key, None)
+    return reader
+
+
 class OSDPConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for an OSDP bus."""
 
     VERSION = 2
+    MINOR_VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -246,7 +328,6 @@ class OSDPOptionsFlowHandler(OptionsFlow):
         menu = ["add_reader"]
         if self._readers:
             menu += ["edit_reader", "remove_reader"]
-        menu.append("settings")
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_add_reader(
@@ -256,19 +337,21 @@ class OSDPOptionsFlowHandler(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             address = int(user_input[CONF_ADDRESS])
-            scbk = (user_input.get(CONF_SCBK) or "").strip().replace(" ", "")
+            scbk, scbk_error = _form_scbk(user_input)
             if any(r[CONF_ADDRESS] == address for r in readers):
                 errors[CONF_ADDRESS] = "duplicate"
-            elif scbk_error := _scbk_error(scbk):
+            elif scbk_error:
                 errors[CONF_SCBK] = scbk_error
             else:
-                reader = {
-                    CONF_ADDRESS: address,
-                    CONF_NAME: user_input.get(CONF_NAME) or f"OSDP Reader {address}",
-                }
-                if scbk:
-                    reader[CONF_SCBK] = scbk.upper()
+                # A new reader gets its key over SCBK-D, in install mode.
+                reader = _apply_reader_fields(
+                    {CONF_ADDRESS: address},
+                    user_input,
+                    scbk,
+                    install_mode=user_input.get(CONF_INSTALL_KEY, False),
+                )
                 return self._save(readers=[*readers, reader])
+            user_input = _redisplay(user_input, scbk)
 
         used = {r[CONF_ADDRESS] for r in readers}
         next_free = next(
@@ -285,10 +368,7 @@ class OSDPOptionsFlowHandler(OptionsFlow):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(CONF_NAME): TextSelector(),
-                vol.Optional(CONF_SCBK): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                ),
+                **_reader_fields(),
             }
         )
         return self.async_show_form(
@@ -321,27 +401,27 @@ class OSDPOptionsFlowHandler(OptionsFlow):
         current = next(r for r in readers if r[CONF_ADDRESS] == self._edit_address)
         errors: dict[str, str] = {}
         if user_input is not None:
-            scbk = (user_input.get(CONF_SCBK) or "").strip().replace(" ", "")
-            if scbk_error := _scbk_error(scbk):
+            scbk, scbk_error = _form_scbk(user_input)
+            old_scbk = current.get(CONF_SCBK)
+            pending = bool(old_scbk and current.get(CONF_INSTALL_MODE))
+            install_mode = False
+            if scbk_error:
                 errors[CONF_SCBK] = scbk_error
+            elif not user_input.get(CONF_INSTALL_KEY):
+                # Only the stored key changes; keep a pending install going.
+                install_mode = pending and scbk == old_scbk
+            elif old_scbk and not pending:
+                # The reader has a key: change it over the secure channel.
+                if scbk != old_scbk:
+                    errors.update(await self._change_key(scbk))
             else:
-                current[CONF_NAME] = (
-                    user_input.get(CONF_NAME) or f"OSDP Reader {self._edit_address}"
-                )
-                if scbk:
-                    current[CONF_SCBK] = scbk.upper()
-                else:
-                    current.pop(CONF_SCBK, None)
+                install_mode = True
+            if not errors:
+                _apply_reader_fields(current, user_input, scbk, install_mode)
                 return self._save(readers=readers)
+            user_input = _redisplay(user_input, scbk)
 
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_NAME): TextSelector(),
-                vol.Optional(CONF_SCBK): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                ),
-            }
-        )
+        schema = vol.Schema(_reader_fields())
         return self.async_show_form(
             step_id="edit_reader_details",
             data_schema=self.add_suggested_values_to_schema(
@@ -350,6 +430,23 @@ class OSDPOptionsFlowHandler(OptionsFlow):
             errors=errors,
             description_placeholders={"address": str(self._edit_address)},
         )
+
+    async def _change_key(self, scbk: str) -> dict[str, str]:
+        """Install a new key on the reader being edited; return form errors."""
+        assert self._edit_address is not None
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return {"base": "not_secure"}
+        hub = self.config_entry.runtime_data.hub
+        try:
+            await hub.async_change_key(self._edit_address, bytes.fromhex(scbk))
+        except KeyChangeError as exc:
+            _LOGGER.warning(
+                "Changing the key of reader %s failed: %s", self._edit_address, exc
+            )
+            if not hub.cp or not hub.cp.is_sc_active(self._edit_address):
+                return {"base": "not_secure"}
+            return {"base": "keyset_failed"}
+        return {}
 
     async def async_step_remove_reader(
         self, user_input: dict[str, Any] | None = None
@@ -369,35 +466,5 @@ class OSDPOptionsFlowHandler(OptionsFlow):
                         )
                     )
                 }
-            ),
-        )
-
-    async def async_step_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        if user_input is not None:
-            options = {
-                k: v for k, v in self.config_entry.options.items() if k != CONF_RUN_AS_USER
-            }
-            if user_input.get(CONF_RUN_AS_USER):
-                options[CONF_RUN_AS_USER] = user_input[CONF_RUN_AS_USER]
-            return self.async_create_entry(data=options)
-
-        users = [
-            SelectOptionDict(value=user.id, label=user.name or user.id)
-            for user in await self.hass.auth.async_get_users()
-            if not user.system_generated and user.is_active
-        ]
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_RUN_AS_USER): SelectSelector(
-                    SelectSelectorConfig(options=users, mode=SelectSelectorMode.DROPDOWN)
-                ),
-            }
-        )
-        return self.async_show_form(
-            step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, dict(self.config_entry.options)
             ),
         )

@@ -13,11 +13,12 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.osdp.const import (
     CONF_ADDRESS,
     CONF_BAUDRATE,
+    CONF_CARD_FORMAT,
     CONF_CONTROLLER_NAME,
+    CONF_DOOR,
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
-    CONF_RUN_AS_USER,
     CONF_SCBK,
     DOMAIN,
 )
@@ -108,7 +109,13 @@ async def test_add_reader_applies_immediately(hass, mock_osdp, config_entry) -> 
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {CONF_ADDRESS: 5, CONF_NAME: "Garage", CONF_SCBK: "00112233445566778899aabbccddeeff"},
+        {
+            CONF_ADDRESS: 5,
+            CONF_NAME: "Garage",
+            CONF_SCBK: "00112233445566778899aabbccddeeff",
+            CONF_DOOR: "lock.garage",
+            CONF_CARD_FORMAT: "wiegand_facility_card",
+        },
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -118,6 +125,8 @@ async def test_add_reader_applies_immediately(hass, mock_osdp, config_entry) -> 
         CONF_ADDRESS: 5,
         CONF_NAME: "Garage",
         CONF_SCBK: "00112233445566778899AABBCCDDEEFF",
+        CONF_DOOR: "lock.garage",
+        CONF_CARD_FORMAT: "wiegand_facility_card",
     }
     # The entry was reloaded with the new reader.
     assert len(mock_osdp.instances) == 2
@@ -155,14 +164,146 @@ async def test_edit_and_remove_reader(hass, mock_osdp, config_entry) -> None:
     assert [r[CONF_ADDRESS] for r in config_entry.options[CONF_READERS]] == [2]
 
 
-async def test_settings_run_as_user(hass, mock_osdp, config_entry, hass_admin_user) -> None:
-    result = await _options_step(hass, config_entry, "settings")
+async def test_edit_reader_door_and_card_format(hass, mock_osdp, config_entry) -> None:
+    result = await _options_step(hass, config_entry, "edit_reader")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_RUN_AS_USER: hass_admin_user.id}
+        result["flow_id"], {"reader": "1"}
     )
-    assert config_entry.options[CONF_RUN_AS_USER] == hass_admin_user.id
-    assert len(config_entry.options[CONF_READERS]) == 2
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "Front door", CONF_DOOR: "lock.front", CONF_CARD_FORMAT: "hex"},
+    )
+    reader = config_entry.options[CONF_READERS][0]
+    assert reader[CONF_DOOR] == "lock.front"
+    assert reader[CONF_CARD_FORMAT] == "hex"
 
-    result = await _options_step(hass, config_entry, "settings")
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
-    assert CONF_RUN_AS_USER not in config_entry.options
+    # Clearing the door unlinks it.
+    result = await _options_step(hass, config_entry, "edit_reader")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"reader": "1"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "Front door", CONF_CARD_FORMAT: "hex"}
+    )
+    assert CONF_DOOR not in config_entry.options[CONF_READERS][0]
+
+
+async def test_no_settings_menu(hass, mock_osdp, config_entry) -> None:
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert "settings" not in result["menu_options"]
+
+
+async def _edit(hass, entry, address: int, data: dict):
+    result = await _options_step(hass, entry, "edit_reader")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"reader": str(address)}
+    )
+    return await hass.config_entries.options.async_configure(result["flow_id"], data)
+
+
+async def test_generate_key_and_install_on_new_reader(hass, mock_osdp, config_entry) -> None:
+    import osdp
+
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _options_step(hass, config_entry, "add_reader")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ADDRESS: 5, "install_key": True}
+    )
+    assert result["errors"] == {CONF_SCBK: "key_required"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ADDRESS: 5, "generate_scbk": True, "install_key": True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    reader = config_entry.options[CONF_READERS][-1]
+    key = reader[CONF_SCBK]
+    assert len(key) == 32 and bytes.fromhex(key) not in (bytes(16), bytes(range(0x30, 0x40)))
+    assert reader["install_mode"] is True
+    assert "generate_scbk" not in reader and "install_key" not in reader
+
+    cp = mock_osdp.instances[-1]
+    pd = cp.pd_infos[-1]
+    assert pd.scbk == bytes.fromhex(key)
+    assert osdp.LibFlag.InstallMode in pd.flags
+    assert osdp.LibFlag.EnforceSecure not in pd.flags
+
+    # On SCBK-D the key isn't installed yet.
+    cp.deliver(5, osdp.events.Notification(
+        type=osdp.NotificationType.SecureChannelStatus, active=True, scbk_d=True
+    ))
+    await hass.async_block_till_done()
+    assert config_entry.options[CONF_READERS][-1]["install_mode"] is True
+
+    # The secure channel on the new key means libosdp installed it.
+    cp.deliver(5, osdp.events.Notification(
+        type=osdp.NotificationType.SecureChannelStatus, active=True, scbk_d=False
+    ))
+    await hass.async_block_till_done()
+    reader = config_entry.options[CONF_READERS][-1]
+    assert "install_mode" not in reader and reader[CONF_SCBK] == key
+    pd = mock_osdp.instances[-1].pd_infos[-1]
+    assert pd.flags == [osdp.LibFlag.EnforceSecure]
+
+
+async def test_rename_keeps_pending_install(hass, mock_osdp, config_entry) -> None:
+    key = "00112233445566778899AABBCCDDEEFF"
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={CONF_READERS: [{CONF_ADDRESS: 1, CONF_NAME: "A", CONF_SCBK: key, "install_mode": True}]},
+    )
+    await _edit(hass, config_entry, 1, {CONF_NAME: "B", CONF_SCBK: key})
+    assert config_entry.options[CONF_READERS][0]["install_mode"] is True
+
+
+async def test_change_key_over_secure_channel(hass, mock_osdp, config_entry) -> None:
+    import osdp
+    from osdp._marshal import encode_command
+
+    old = "00112233445566778899AABBCCDDEEFF"
+    new = "FFEEDDCCBBAA99887766554433221100"
+    hass.config_entries.async_update_entry(
+        config_entry,
+        options={CONF_READERS: [{CONF_ADDRESS: 1, CONF_NAME: "A", CONF_SCBK: old}]},
+    )
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    cp = mock_osdp.instances[-1]
+
+    # Not on the secure channel: refused, nothing stored.
+    result = await _edit(hass, config_entry, 1, {CONF_NAME: "A", CONF_SCBK: new, "install_key": True})
+    assert result["errors"] == {"base": "not_secure"}
+    assert config_entry.options[CONF_READERS][0][CONF_SCBK] == old
+
+    cp.set_online(1)
+    cp.set_secure(1)
+    await hass.async_block_till_done()
+
+    def complete(status):
+        def submit(address, command):
+            cp.commands.append((address, command))
+            hass.loop.call_soon_threadsafe(
+                cp._internal_command_completion_handler,
+                cp.pd_addr.index(address),
+                encode_command(command),
+                int(status),
+            )
+            return True
+        return submit
+
+    cp.submit_command = complete(osdp.CompletionStatus.Failed)
+    result = await _edit(hass, config_entry, 1, {CONF_NAME: "A", CONF_SCBK: new, "install_key": True})
+    assert result["errors"] == {"base": "keyset_failed"}
+    assert config_entry.options[CONF_READERS][0][CONF_SCBK] == old
+
+    cp.submit_command = complete(osdp.CompletionStatus.Ok)
+    result = await _edit(hass, config_entry, 1, {CONF_NAME: "A", CONF_SCBK: new, "install_key": True})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    keyset = cp.commands[-1][1]
+    assert isinstance(keyset, osdp.commands.Keyset) and keyset.data == bytes.fromhex(new)
+    reader = config_entry.options[CONF_READERS][0]
+    assert reader[CONF_SCBK] == new and "install_mode" not in reader
+    assert mock_osdp.instances[-1].pd_infos[0].scbk == bytes.fromhex(new)

@@ -8,10 +8,10 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_RUN_AS_USER, CONF_SCBK
+from .const import CONF_SCBK
 from .coordinator import OSDPConfigEntry
 
-TO_REDACT = {CONF_SCBK, CONF_RUN_AS_USER}
+TO_REDACT = {CONF_SCBK}
 
 
 async def async_get_config_entry_diagnostics(

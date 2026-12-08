@@ -20,7 +20,17 @@ CONF_READERS = "readers"
 CONF_ADDRESS = "address"
 CONF_NAME = "name"
 CONF_SCBK = "scbk"
+CONF_DOOR = "door"
+CONF_CARD_FORMAT = "card_format"
+# Reader option: the key in CONF_SCBK is still to be installed on the reader,
+# which is in install mode (on the default key SCBK-D) until then.
+CONF_INSTALL_MODE = "install_mode"
+
+# Option of the old (removed) "attribute scans to user" setting.
 CONF_RUN_AS_USER = "run_as_user"
+
+# Entity domains a reader can be linked to as its door.
+DOOR_DOMAINS = ["lock", "cover", "switch"]
 
 DEFAULT_BAUDRATE = 115200
 DEFAULT_CONTROLLER_NAME = "OSDP Controller"
@@ -32,6 +42,8 @@ MAX_ADDRESS = 126
 
 # Secure Channel Base Key: 16 bytes, entered as 32 hex characters.
 SCBK_HEX_LENGTH = 32
+# How long to wait for a reader to acknowledge a new key.
+KEYSET_TIMEOUT = 15
 
 UPDATE_INTERVAL = timedelta(seconds=5)
 
