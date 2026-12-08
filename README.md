@@ -29,10 +29,27 @@ change the port or baud rate later, use **Reconfigure** on the integration entry
 - **Add a reader:** the reader's OSDP address (0–126), a name, and optionally a
   Secure Channel key (SCBK, 32 hex characters). With a key set, communication
   is encrypted and the secure channel is enforced.
-- **Edit a reader:** rename it, or change or clear its key.
+  You can also link it to a **door** (a lock, cover or switch entity) and pick
+  its **card number format** (see below).
+- **Edit a reader:** rename it, change or clear its key, door or card number format.
 - **Remove readers:** pick one or more. You can also delete a reader from its device page.
-- **Settings:** optionally choose a user that scans are attributed to (shown
-  in the logbook and on tags).
+
+### Card number formats
+
+Each reader turns the bits it reads from a card into a card number (the tag ID)
+using its own format:
+
+| Format | Example | Use when |
+| --- | --- | --- |
+| Decimal (default) | `77705923` | All card bits as one number. Matches most readers that send a 32-bit UID. |
+| Decimal, byte order reversed | `3283263748` | The number printed on the card or shown by another reader is the UID read LSB first (common with MIFARE). |
+| Hexadecimal | `04A1B2C3` | You want the UID in hex, as phone NFC apps show it. |
+| Hexadecimal, byte order reversed | `C3B2A104` | Hex UID with the bytes the other way round. |
+| Wiegand facility code and card number | `123:4567` | Wiegand cards with the facility code and card number printed on them (26-bit H10301, 34-bit H10306, 35-bit Corporate 1000, 37-bit H10304). Other lengths fall back to Decimal. |
+| Wiegand card number only | `4567` | As above, but without the facility code. |
+
+Cards sent by the reader as text (ASCII) are used as they are. Changing a
+reader's format changes the IDs of cards already registered as tags.
 
 Changes apply immediately; there's no need to restart Home Assistant.
 
@@ -42,8 +59,8 @@ Per reader:
 
 | Entity | Description |
 | --- | --- |
-| `event.<reader>_card` | Fires `card_read` with the `tag_id` attribute. |
-| `event.<reader>_keypad` | Fires `keypress` with the `keys` attribute (`*` and `#` included). Disabled by default; enable it for readers with a keypad. |
+| `event.<reader>_card` | Fires `card_read` with the `tag_id` and `door` (linked door entity, if any) attributes. |
+| `event.<reader>_keypad` | Fires `keypress` with the `keys` attribute (`*` and `#` included) and `door`. Disabled by default; enable it for readers with a keypad. |
 | `binary_sensor.<reader>_online` | Whether the reader answers polls. |
 | `binary_sensor.<reader>_secure_channel` | Whether the encrypted Secure Channel is active. |
 
@@ -87,6 +104,9 @@ automation:
             data: { device_id: "{{ reader }}", color: green, duration: 3 }
           - action: osdp.set_output
             data: { device_id: "{{ reader }}", state: true, duration: 5 }
+          # Or open the door linked to the reader:
+          - action: lock.unlock
+            target: { entity_id: "{{ trigger.to_state.attributes.door }}" }
         else:
           - action: osdp.set_led
             data: { device_id: "{{ reader }}", color: red, duration: 2 }

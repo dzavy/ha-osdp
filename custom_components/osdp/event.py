@@ -74,7 +74,11 @@ class OSDPCardEvent(_OSDPReaderEvent):
         super().__init__(coordinator, reader, "card")
 
     def _attributes(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"tag_id": payload["tag_id"], "reader_no": payload["reader_no"]}
+        return {
+            "tag_id": payload["tag_id"],
+            "reader_no": payload["reader_no"],
+            "door": payload["door"],
+        }
 
 
 class OSDPKeypadEvent(_OSDPReaderEvent):
@@ -89,4 +93,8 @@ class OSDPKeypadEvent(_OSDPReaderEvent):
         super().__init__(coordinator, reader, "keypad")
 
     def _attributes(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"keys": payload["keys"], "reader_no": payload["reader_no"]}
+        return {
+            "keys": payload["keys"],
+            "reader_no": payload["reader_no"],
+            "door": payload["door"],
+        }

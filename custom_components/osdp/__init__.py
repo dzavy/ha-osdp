@@ -22,6 +22,7 @@ from .const import (
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
+    CONF_RUN_AS_USER,
     DEFAULT_BAUDRATE,
     DEFAULT_CONTROLLER_NAME,
     DOMAIN,
@@ -204,5 +205,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: OSDPConfigEntry) -> bo
             entry, data=data, options=options, version=2
         )
         _LOGGER.info("Migrated OSDP config entry %s to version 2", entry.entry_id)
+
+    if entry.version == 2 and entry.minor_version < 2:
+        # 2.2: the bus-wide "attribute scans to user" setting was removed.
+        options = {k: v for k, v in entry.options.items() if k != CONF_RUN_AS_USER}
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
 
     return True

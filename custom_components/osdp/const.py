@@ -20,7 +20,14 @@ CONF_READERS = "readers"
 CONF_ADDRESS = "address"
 CONF_NAME = "name"
 CONF_SCBK = "scbk"
+CONF_DOOR = "door"
+CONF_CARD_FORMAT = "card_format"
+
+# Option of the old (removed) "attribute scans to user" setting.
 CONF_RUN_AS_USER = "run_as_user"
+
+# Entity domains a reader can be linked to as its door.
+DOOR_DOMAINS = ["lock", "cover", "switch"]
 
 DEFAULT_BAUDRATE = 115200
 DEFAULT_CONTROLLER_NAME = "OSDP Controller"

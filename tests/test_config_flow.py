@@ -13,11 +13,12 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.osdp.const import (
     CONF_ADDRESS,
     CONF_BAUDRATE,
+    CONF_CARD_FORMAT,
     CONF_CONTROLLER_NAME,
+    CONF_DOOR,
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
-    CONF_RUN_AS_USER,
     CONF_SCBK,
     DOMAIN,
 )
@@ -108,7 +109,13 @@ async def test_add_reader_applies_immediately(hass, mock_osdp, config_entry) -> 
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {CONF_ADDRESS: 5, CONF_NAME: "Garage", CONF_SCBK: "00112233445566778899aabbccddeeff"},
+        {
+            CONF_ADDRESS: 5,
+            CONF_NAME: "Garage",
+            CONF_SCBK: "00112233445566778899aabbccddeeff",
+            CONF_DOOR: "lock.garage",
+            CONF_CARD_FORMAT: "wiegand_facility_card",
+        },
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -118,6 +125,8 @@ async def test_add_reader_applies_immediately(hass, mock_osdp, config_entry) -> 
         CONF_ADDRESS: 5,
         CONF_NAME: "Garage",
         CONF_SCBK: "00112233445566778899AABBCCDDEEFF",
+        CONF_DOOR: "lock.garage",
+        CONF_CARD_FORMAT: "wiegand_facility_card",
     }
     # The entry was reloaded with the new reader.
     assert len(mock_osdp.instances) == 2
@@ -155,14 +164,30 @@ async def test_edit_and_remove_reader(hass, mock_osdp, config_entry) -> None:
     assert [r[CONF_ADDRESS] for r in config_entry.options[CONF_READERS]] == [2]
 
 
-async def test_settings_run_as_user(hass, mock_osdp, config_entry, hass_admin_user) -> None:
-    result = await _options_step(hass, config_entry, "settings")
+async def test_edit_reader_door_and_card_format(hass, mock_osdp, config_entry) -> None:
+    result = await _options_step(hass, config_entry, "edit_reader")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_RUN_AS_USER: hass_admin_user.id}
+        result["flow_id"], {"reader": "1"}
     )
-    assert config_entry.options[CONF_RUN_AS_USER] == hass_admin_user.id
-    assert len(config_entry.options[CONF_READERS]) == 2
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_NAME: "Front door", CONF_DOOR: "lock.front", CONF_CARD_FORMAT: "hex"},
+    )
+    reader = config_entry.options[CONF_READERS][0]
+    assert reader[CONF_DOOR] == "lock.front"
+    assert reader[CONF_CARD_FORMAT] == "hex"
 
-    result = await _options_step(hass, config_entry, "settings")
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
-    assert CONF_RUN_AS_USER not in config_entry.options
+    # Clearing the door unlinks it.
+    result = await _options_step(hass, config_entry, "edit_reader")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"reader": "1"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NAME: "Front door", CONF_CARD_FORMAT: "hex"}
+    )
+    assert CONF_DOOR not in config_entry.options[CONF_READERS][0]
+
+
+async def test_no_settings_menu(hass, mock_osdp, config_entry) -> None:
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert "settings" not in result["menu_options"]

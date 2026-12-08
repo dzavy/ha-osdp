@@ -323,3 +323,53 @@ async def test_libosdp_log_routed_to_logger(hass, mock_osdp, caplog) -> None:
     records = [(r.name, r.levelno, r.getMessage()) for r in caplog.records]
     assert ("osdp", logging.ERROR, "PD 1: PD went away") in records
     assert ("osdp", logging.DEBUG, "bus tick") in records
+
+
+async def test_card_format_and_door(hass, mock_osdp) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=2,
+        data={CONF_PORT: "/dev/ttyUSB3", CONF_BAUDRATE: 9600},
+        options={
+            CONF_READERS: [
+                {
+                    "address": 1,
+                    "name": "Gate",
+                    "door": "lock.gate",
+                    "card_format": "hex_reversed",
+                }
+            ]
+        },
+    )
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    events = async_capture_events(hass, EVENT_OSDP)
+
+    mock_osdp.instances[0].deliver(
+        1,
+        osdp.events.CardRead(
+            format=osdp.CardFormat.Wiegand, data=bytes.fromhex("04A1B2C3")
+        ),
+    )
+    await hass.async_block_till_done()
+
+    assert events[0].data["tag_id"] == "C3B2A104"
+    assert events[0].data["door"] == "lock.gate"
+    state = hass.states.get("event.gate_card")
+    assert state.attributes["tag_id"] == "C3B2A104"
+    assert state.attributes["door"] == "lock.gate"
+
+
+async def test_migrate_drops_run_as_user(hass, mock_osdp) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=1,
+        data={CONF_PORT: "/dev/ttyUSB4", CONF_BAUDRATE: 9600},
+        options={CONF_READERS: [], "run_as_user": "abc"},
+    )
+    entry.add_to_hass(hass)
+    await _setup(hass, entry)
+    assert entry.minor_version == 2
+    assert entry.options == {CONF_READERS: []}

@@ -38,8 +38,7 @@
         "menu_options": {
           "add_reader": "Add a reader",
           "edit_reader": "Edit a reader",
-          "remove_reader": "Remove readers",
-          "settings": "Settings"
+          "remove_reader": "Remove readers"
         }
       },
       "add_reader": {
@@ -48,10 +47,14 @@
         "data": {
           "address": "Address",
           "name": "Name",
-          "scbk": "Secure Channel key (SCBK)"
+          "scbk": "Secure Channel key (SCBK)",
+          "door": "Door",
+          "card_format": "Card number format"
         },
         "data_description": {
-          "scbk": "Optional 16-byte key as 32 hex characters. When set, the connection is encrypted and the reader is only used once the secure channel is up. Leave empty for an unencrypted connection."
+          "scbk": "Optional 16-byte key as 32 hex characters. When set, the connection is encrypted and the reader is only used once the secure channel is up. Leave empty for an unencrypted connection.",
+          "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags."
         }
       },
       "edit_reader": {
@@ -64,25 +67,20 @@
         "title": "Edit reader {address}",
         "data": {
           "name": "Name",
-          "scbk": "Secure Channel key (SCBK)"
+          "scbk": "Secure Channel key (SCBK)",
+          "door": "Door",
+          "card_format": "Card number format"
         },
         "data_description": {
-          "scbk": "32 hex characters. Clear the field to disable the secure channel."
+          "scbk": "32 hex characters. Clear the field to disable the secure channel.",
+          "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags."
         }
       },
       "remove_reader": {
         "title": "Remove readers",
         "data": {
           "readers": "Readers to remove"
-        }
-      },
-      "settings": {
-        "title": "Settings",
-        "data": {
-          "run_as_user": "Attribute scans to user"
-        },
-        "data_description": {
-          "run_as_user": "Optional. Card scans and key presses are recorded as done by this user, e.g. in the logbook."
         }
       }
     },
@@ -173,6 +171,16 @@
         "cyan": "Cyan",
         "white": "White"
       }
+    },
+    "card_format": {
+      "options": {
+        "decimal": "Decimal (all bits as one number)",
+        "decimal_reversed": "Decimal, byte order reversed",
+        "hex": "Hexadecimal",
+        "hex_reversed": "Hexadecimal, byte order reversed",
+        "wiegand_facility_card": "Wiegand facility code and card number (123:45678)",
+        "wiegand_card": "Wiegand card number only"
+      }
     }
   },
   "services": {
@@ -180,33 +188,78 @@
       "name": "Set LED",
       "description": "Sets the LED of a reader, permanently or temporarily.",
       "fields": {
-        "device_id": { "name": "Reader", "description": "The reader to control." },
-        "color": { "name": "Color", "description": "Color while the LED is on." },
-        "off_color": { "name": "Off color", "description": "Color during the off phase when blinking." },
-        "on_time": { "name": "On time", "description": "Blink on time. Leave both on and off time at 0 for a steady color." },
-        "off_time": { "name": "Off time", "description": "Blink off time." },
-        "duration": { "name": "Duration", "description": "If set, the LED returns to its previous state after this time (e.g. green for 3 s on access granted)." },
-        "led_number": { "name": "LED number", "description": "LED index on readers with several LEDs." }
+        "device_id": {
+          "name": "Reader",
+          "description": "The reader to control."
+        },
+        "color": {
+          "name": "Color",
+          "description": "Color while the LED is on."
+        },
+        "off_color": {
+          "name": "Off color",
+          "description": "Color during the off phase when blinking."
+        },
+        "on_time": {
+          "name": "On time",
+          "description": "Blink on time. Leave both on and off time at 0 for a steady color."
+        },
+        "off_time": {
+          "name": "Off time",
+          "description": "Blink off time."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "If set, the LED returns to its previous state after this time (e.g. green for 3 s on access granted)."
+        },
+        "led_number": {
+          "name": "LED number",
+          "description": "LED index on readers with several LEDs."
+        }
       }
     },
     "beep": {
       "name": "Beep",
       "description": "Sounds the buzzer of a reader.",
       "fields": {
-        "device_id": { "name": "Reader", "description": "The reader to control." },
-        "on_time": { "name": "On time", "description": "Length of each beep." },
-        "off_time": { "name": "Off time", "description": "Pause between beeps." },
-        "repeat": { "name": "Repeat", "description": "Number of beeps." }
+        "device_id": {
+          "name": "Reader",
+          "description": "The reader to control."
+        },
+        "on_time": {
+          "name": "On time",
+          "description": "Length of each beep."
+        },
+        "off_time": {
+          "name": "Off time",
+          "description": "Pause between beeps."
+        },
+        "repeat": {
+          "name": "Repeat",
+          "description": "Number of beeps."
+        }
       }
     },
     "set_output": {
       "name": "Set output",
       "description": "Switches an output (e.g. a door strike relay) on a reader.",
       "fields": {
-        "device_id": { "name": "Reader", "description": "The reader to control." },
-        "output": { "name": "Output", "description": "Output number." },
-        "state": { "name": "State", "description": "Turn the output on or off." },
-        "duration": { "name": "Duration", "description": "If set, the output reverts after this time (e.g. unlock for 5 s)." }
+        "device_id": {
+          "name": "Reader",
+          "description": "The reader to control."
+        },
+        "output": {
+          "name": "Output",
+          "description": "Output number."
+        },
+        "state": {
+          "name": "State",
+          "description": "Turn the output on or off."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "If set, the output reverts after this time (e.g. unlock for 5 s)."
+        }
       }
     }
   }

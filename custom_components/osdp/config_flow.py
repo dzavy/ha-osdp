@@ -17,6 +17,8 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -29,19 +31,22 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .card_format import CARD_FORMATS, DEFAULT_CARD_FORMAT
 from .const import (
     COMMON_BAUDRATES,
     CONF_ADDRESS,
     CONF_BAUDRATE,
+    CONF_CARD_FORMAT,
     CONF_CONTROLLER_NAME,
+    CONF_DOOR,
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
-    CONF_RUN_AS_USER,
     CONF_SCBK,
     DEFAULT_BAUDRATE,
     DEFAULT_CONTROLLER_NAME,
     DOMAIN,
+    DOOR_DOMAINS,
     MAX_ADDRESS,
     MIN_ADDRESS,
     SCBK_HEX_LENGTH,
@@ -121,10 +126,46 @@ def _scbk_error(value: str | None) -> str | None:
     return None
 
 
+def _reader_fields() -> dict:
+    """Form fields shared by the add and edit reader steps."""
+    return {
+        vol.Optional(CONF_NAME): TextSelector(),
+        vol.Optional(CONF_SCBK): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        ),
+        vol.Optional(CONF_DOOR): EntitySelector(
+            EntitySelectorConfig(domain=DOOR_DOMAINS)
+        ),
+        vol.Required(CONF_CARD_FORMAT, default=DEFAULT_CARD_FORMAT): SelectSelector(
+            SelectSelectorConfig(
+                options=CARD_FORMATS,
+                translation_key=CONF_CARD_FORMAT,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
+    }
+
+
+def _apply_reader_fields(
+    reader: dict[str, Any], user_input: dict[str, Any], scbk: str
+) -> dict[str, Any]:
+    """Update a reader's stored options from a submitted add/edit form."""
+    address = reader[CONF_ADDRESS]
+    reader[CONF_NAME] = user_input.get(CONF_NAME) or f"OSDP Reader {address}"
+    reader[CONF_CARD_FORMAT] = user_input.get(CONF_CARD_FORMAT, DEFAULT_CARD_FORMAT)
+    for key, value in ((CONF_SCBK, scbk.upper()), (CONF_DOOR, user_input.get(CONF_DOOR))):
+        if value:
+            reader[key] = value
+        else:
+            reader.pop(key, None)
+    return reader
+
+
 class OSDPConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for an OSDP bus."""
 
     VERSION = 2
+    MINOR_VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -246,7 +287,6 @@ class OSDPOptionsFlowHandler(OptionsFlow):
         menu = ["add_reader"]
         if self._readers:
             menu += ["edit_reader", "remove_reader"]
-        menu.append("settings")
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_add_reader(
@@ -262,12 +302,7 @@ class OSDPOptionsFlowHandler(OptionsFlow):
             elif scbk_error := _scbk_error(scbk):
                 errors[CONF_SCBK] = scbk_error
             else:
-                reader = {
-                    CONF_ADDRESS: address,
-                    CONF_NAME: user_input.get(CONF_NAME) or f"OSDP Reader {address}",
-                }
-                if scbk:
-                    reader[CONF_SCBK] = scbk.upper()
+                reader = _apply_reader_fields({CONF_ADDRESS: address}, user_input, scbk)
                 return self._save(readers=[*readers, reader])
 
         used = {r[CONF_ADDRESS] for r in readers}
@@ -285,10 +320,7 @@ class OSDPOptionsFlowHandler(OptionsFlow):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(CONF_NAME): TextSelector(),
-                vol.Optional(CONF_SCBK): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                ),
+                **_reader_fields(),
             }
         )
         return self.async_show_form(
@@ -325,23 +357,10 @@ class OSDPOptionsFlowHandler(OptionsFlow):
             if scbk_error := _scbk_error(scbk):
                 errors[CONF_SCBK] = scbk_error
             else:
-                current[CONF_NAME] = (
-                    user_input.get(CONF_NAME) or f"OSDP Reader {self._edit_address}"
-                )
-                if scbk:
-                    current[CONF_SCBK] = scbk.upper()
-                else:
-                    current.pop(CONF_SCBK, None)
+                _apply_reader_fields(current, user_input, scbk)
                 return self._save(readers=readers)
 
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_NAME): TextSelector(),
-                vol.Optional(CONF_SCBK): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                ),
-            }
-        )
+        schema = vol.Schema(_reader_fields())
         return self.async_show_form(
             step_id="edit_reader_details",
             data_schema=self.add_suggested_values_to_schema(
@@ -369,35 +388,5 @@ class OSDPOptionsFlowHandler(OptionsFlow):
                         )
                     )
                 }
-            ),
-        )
-
-    async def async_step_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        if user_input is not None:
-            options = {
-                k: v for k, v in self.config_entry.options.items() if k != CONF_RUN_AS_USER
-            }
-            if user_input.get(CONF_RUN_AS_USER):
-                options[CONF_RUN_AS_USER] = user_input[CONF_RUN_AS_USER]
-            return self.async_create_entry(data=options)
-
-        users = [
-            SelectOptionDict(value=user.id, label=user.name or user.id)
-            for user in await self.hass.auth.async_get_users()
-            if not user.system_generated and user.is_active
-        ]
-        schema = vol.Schema(
-            {
-                vol.Optional(CONF_RUN_AS_USER): SelectSelector(
-                    SelectSelectorConfig(options=users, mode=SelectSelectorMode.DROPDOWN)
-                ),
-            }
-        )
-        return self.async_show_form(
-            step_id="settings",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, dict(self.config_entry.options)
             ),
         )
