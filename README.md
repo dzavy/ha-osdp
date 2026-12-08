@@ -24,7 +24,8 @@ readers use. Paths under `/dev/serial/by-id/` are listed first: unlike
 `/dev/ttyUSB0`, they don't change after a reboot. You can also type a path. To
 change the port or baud rate later, use **Reconfigure** on the integration entry.
 
-**Readers:** open **Configure** on the integration entry:
+**Readers and cards:** open **Configure** on the integration entry. Cards are
+covered in [Card list](#card-list); for readers:
 
 - **Add a reader:** the reader's OSDP address (0–126), a name, and optionally a
   Secure Channel key (SCBK, 32 hex characters), typed in or generated. With a
@@ -71,9 +72,32 @@ using its own format:
 | Wiegand card number only | `4567` | As above, but without the facility code. |
 
 Cards sent by the reader as text (ASCII) are used as they are. Changing a
-reader's format changes the IDs of cards already registered as tags.
+reader's format changes the IDs of cards already in the card list or
+registered as tags.
 
 Changes apply immediately; there's no need to restart Home Assistant.
+
+### Card list
+
+Each controller keeps a list of the cards that are allowed in. Manage it from
+**Configure** on the integration entry:
+
+- **Add a card:** present the card to any reader, then open **Add a card**: the
+  unknown cards presented recently are listed under *Card number* with the
+  reader and time, so you can pick it instead of typing the number. Give it a
+  name (who it belongs to) and, optionally, the **readers** it may be used on;
+  leave that empty to allow it everywhere, including readers added later.
+- **Edit a card:** rename it, change its number or the readers it is allowed on.
+- **Remove cards:** pick one or more.
+
+Changes to the card list take effect at once without restarting the bus.
+
+Every card read then carries an access decision: **granted** if the card is in
+the list and allowed on that reader, **denied** otherwise. Use it in
+automations through the reader's device triggers **Access granted** and
+**Access denied**, or the `access` and `card_name` attributes of the reader's
+card event entity. The integration itself doesn't open anything: what happens
+on *granted* (open the door, green LED, …) is up to your automation.
 
 ## What you get
 
@@ -81,7 +105,7 @@ Per reader:
 
 | Entity | Description |
 | --- | --- |
-| `event.<reader>_card` | Fires `card_read` with the `tag_id` and `door` (linked door entity, if any) attributes. |
+| `event.<reader>_card` | Fires `card_read` with the attributes `tag_id`, `access` (`granted` or `denied`, see [Card list](#card-list)), `card_name` (the card's name in the list, if any) and `door` (linked door entity, if any). |
 | `event.<reader>_keypad` | Fires `keypress` with the `keys` attribute (`*` and `#` included) and `door`. Disabled by default; enable it for readers with a keypad. |
 | `binary_sensor.<reader>_online` | Whether the reader answers polls. |
 | `binary_sensor.<reader>_secure_channel` | Whether the encrypted Secure Channel is active. |
@@ -94,8 +118,9 @@ and `sensor.<controller>_readers_online`. If the adapter is unplugged, the
 integration keeps retrying and resumes on its own when it comes back.
 
 Card scans are also passed to Home Assistant's **Tags**, so *Tag scanned*
-triggers work. The device trigger *Tag scanned* / *Key pressed* and the
-`osdp_event` bus event are still available.
+triggers work. Each reader has the device triggers *Access granted*, *Access
+denied*, *Tag scanned* (any card) and *Key pressed*; the `osdp_event` bus event
+(with `tag_id`, `access` and `card_name`) is still available.
 
 ## Actions
 
@@ -107,34 +132,39 @@ triggers work. The device trigger *Tag scanned* / *Key pressed* and the
 
 `duration` can be up to 6553.5 s; blink and beep on/off times are limited to 25.5 s by the protocol encoding.
 
-Example: grant access for a known tag.
+Example: open the door for cards in the card list. In the automation editor
+this is two automations with the reader's *Access granted* and *Access denied*
+device triggers; in YAML:
 
 ```yaml
 automation:
-  - alias: Front door access
+  - alias: Front door access granted
     triggers:
-      - trigger: state
-        entity_id: event.front_door_card
-    variables:
-      reader: "{{ device_id('event.front_door_card') }}"
+      - trigger: device
+        domain: osdp
+        device_id: <front door reader device id>
+        type: access_granted
     actions:
-      - if:
-          - condition: template
-            value_template: "{{ trigger.to_state.attributes.tag_id in ['123456', '654321'] }}"
-        then:
-          - action: osdp.set_led
-            data: { device_id: "{{ reader }}", color: green, duration: 3 }
-          - action: osdp.set_output
-            data: { device_id: "{{ reader }}", state: true, duration: 5 }
-          # Or open the door linked to the reader:
-          - action: lock.unlock
-            target: { entity_id: "{{ trigger.to_state.attributes.door }}" }
-        else:
-          - action: osdp.set_led
-            data: { device_id: "{{ reader }}", color: red, duration: 2 }
-          - action: osdp.beep
-            data: { device_id: "{{ reader }}", repeat: 3, on_time: 200, off_time: 200 }
+      - action: osdp.set_led
+        data: { device_id: "{{ trigger.event.data.device_id }}", color: green, duration: 3 }
+      - action: lock.unlock
+        target: { entity_id: lock.front_door }
+  - alias: Front door access denied
+    triggers:
+      - trigger: device
+        domain: osdp
+        device_id: <front door reader device id>
+        type: access_denied
+    actions:
+      - action: osdp.set_led
+        data: { device_id: "{{ trigger.event.data.device_id }}", color: red, duration: 2 }
+      - action: osdp.beep
+        data: { device_id: "{{ trigger.event.data.device_id }}", repeat: 3, on_time: 200, off_time: 200 }
 ```
+
+Instead of `lock.front_door`, `{{ trigger.event.data.door }}` is the door
+linked to the reader, and `{{ trigger.event.data.card_name }}` says whose card
+it was (e.g. for a notification).
 
 ## Troubleshooting
 

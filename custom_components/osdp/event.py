@@ -76,6 +76,8 @@ class OSDPCardEvent(_OSDPReaderEvent):
     def _attributes(self, payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "tag_id": payload["tag_id"],
+            "access": payload["access"],
+            "card_name": payload["card_name"],
             "reader_no": payload["reader_no"],
             "door": payload["door"],
         }

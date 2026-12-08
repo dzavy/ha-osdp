@@ -34,11 +34,52 @@
   "options": {
     "step": {
       "init": {
-        "title": "OSDP readers",
+        "title": "OSDP cards and readers",
         "menu_options": {
+          "add_card": "Add a card",
+          "edit_card": "Edit a card",
+          "remove_card": "Remove cards",
           "add_reader": "Add a reader",
           "edit_reader": "Edit a reader",
           "remove_reader": "Remove readers"
+        }
+      },
+      "add_card": {
+        "title": "Add a card",
+        "description": "Cards in this list are granted access on the readers of this bus; any other card is denied. To add a card without typing its number, present it to a reader first: unknown cards shown recently are listed under Card number.",
+        "data": {
+          "card_id": "Card number",
+          "name": "Name",
+          "readers": "Readers"
+        },
+        "data_description": {
+          "card_id": "The card number (tag ID) as the reader reports it, in the reader's card number format.",
+          "name": "Who or what the card belongs to. Shown as `card_name` in card events.",
+          "readers": "Leave empty to allow the card on every reader, including readers added later."
+        }
+      },
+      "edit_card": {
+        "title": "Edit a card",
+        "data": {
+          "card": "Card"
+        }
+      },
+      "edit_card_details": {
+        "title": "Edit card {name}",
+        "data": {
+          "card_id": "Card number",
+          "name": "Name",
+          "readers": "Readers"
+        },
+        "data_description": {
+          "card_id": "The card number (tag ID) as the reader reports it, in the reader's card number format.",
+          "readers": "Leave empty to allow the card on every reader, including readers added later."
+        }
+      },
+      "remove_card": {
+        "title": "Remove cards",
+        "data": {
+          "cards": "Cards to remove"
         }
       },
       "add_reader": {
@@ -56,7 +97,7 @@
         "data_description": {
           "scbk": "Optional 16-byte key as 32 hex characters. When set, the connection is encrypted and the reader is only used once the secure channel is up. Leave empty for an unencrypted connection.",
           "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
-          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags.",
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the numbers of cards already in the card list or registered as tags.",
           "generate_scbk": "Replaces the key above with a new random one. Open the reader again to see it.",
           "install_key": "Send the key to the reader (osdp_KEYSET). The reader must be in install mode, i.e. still on its factory default key (SCBK-D). Home Assistant switches to the new key and enforces the secure channel once the reader has taken it."
         }
@@ -80,7 +121,7 @@
         "data_description": {
           "scbk": "32 hex characters. Clear the field to disable the secure channel.",
           "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
-          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags.",
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the numbers of cards already in the card list or registered as tags.",
           "generate_scbk": "Replaces the key above with a new random one. Open the reader again to see it.",
           "install_key": "Send the key to the reader (osdp_KEYSET). If the reader already has a key, it must be online over the secure channel and the key is changed right away. A reader without a key must be in install mode (on its factory default key, SCBK-D); the key is installed when it next connects. Leave unticked to only change the key Home Assistant uses."
         }
@@ -98,7 +139,9 @@
       "weak_scbk": "This key can't be used: all zeros and the default key SCBK-D (303132…3F) are rejected. Use a key unique to this reader.",
       "key_required": "Enter a key, or tick “Generate a new random key”, to install it on the reader.",
       "not_secure": "The reader must be online over the secure channel to change its key. Untick “Install the key on the reader” to only change the key Home Assistant uses.",
-      "keyset_failed": "The reader did not accept the new key. Home Assistant keeps using the old one."
+      "keyset_failed": "The reader did not accept the new key. Home Assistant keeps using the old one.",
+      "card_id_required": "Enter the card number, or pick a card that was presented to a reader.",
+      "card_exists": "This card is already in the list."
     }
   },
   "entity": {
@@ -126,6 +169,16 @@
             "state": {
               "card_read": "Card read"
             }
+          },
+          "access": {
+            "name": "Access",
+            "state": {
+              "granted": "Granted",
+              "denied": "Denied"
+            }
+          },
+          "card_name": {
+            "name": "Card name"
           }
         }
       },
@@ -143,7 +196,9 @@
   },
   "device_automation": {
     "trigger_type": {
-      "tag_scanned": "Tag scanned",
+      "access_granted": "Access granted (card in the card list)",
+      "access_denied": "Access denied (card not in the list, or not allowed on this reader)",
+      "tag_scanned": "Tag scanned (any card)",
       "keypress": "Key pressed"
     }
   },

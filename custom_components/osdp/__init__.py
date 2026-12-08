@@ -18,6 +18,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     CONF_ADDRESS,
     CONF_BAUDRATE,
+    CONF_CARDS,
     CONF_CONTROLLER_NAME,
     CONF_NAME,
     CONF_PORT,
@@ -97,7 +98,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: OSDPConfigEntry) -> boo
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: OSDPConfigEntry) -> None:
-    """Options changed (readers added/removed/edited): rebuild everything."""
+    """Options changed: rebuild everything, unless only the card list changed."""
+    hub = entry.runtime_data.hub
+    if hub.only_cards_changed(entry):
+        hub.cards.update(entry.options.get(CONF_CARDS, []))
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

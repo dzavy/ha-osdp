@@ -8,10 +8,11 @@ from typing import Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_SCBK
+from .const import CONF_CARDS, CONF_SCBK
 from .coordinator import OSDPConfigEntry
 
-TO_REDACT = {CONF_SCBK}
+# Card numbers and cardholder names stay out of diagnostics.
+TO_REDACT = {CONF_SCBK, CONF_CARDS}
 
 
 async def async_get_config_entry_diagnostics(
@@ -30,6 +31,8 @@ async def async_get_config_entry_diagnostics(
             "port_open": hub.channel.is_open,
             "last_error": hub.channel.last_error,
             "control_panel_running": hub.cp is not None,
+            "cards": len(hub.cards),
+            "recent_unknown_cards": len(hub.cards.recent),
         },
         "state": None
         if state is None

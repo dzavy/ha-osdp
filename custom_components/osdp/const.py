@@ -26,6 +26,15 @@ CONF_CARD_FORMAT = "card_format"
 # which is in install mode (on the default key SCBK-D) until then.
 CONF_INSTALL_MODE = "install_mode"
 
+# Config entry options: the cards allowed on the bus.
+CONF_CARDS = "cards"
+CONF_CARD_ID = "card_id"
+# Addresses of the readers a card may be used on; empty or missing: all readers.
+CONF_CARD_READERS = "readers"
+
+# How many recently scanned unknown cards to offer when adding a card.
+MAX_RECENT_CARDS = 10
+
 # Option of the old (removed) "attribute scans to user" setting.
 CONF_RUN_AS_USER = "run_as_user"
 
@@ -52,6 +61,12 @@ UPDATE_INTERVAL = timedelta(seconds=5)
 EVENT_OSDP = "osdp_event"
 EVENT_TYPE_TAG_SCANNED = "tag_scanned"
 EVENT_TYPE_KEYPRESS = "keypress"
+EVENT_TYPE_ACCESS_GRANTED = "access_granted"
+EVENT_TYPE_ACCESS_DENIED = "access_denied"
+
+# Access decision for a card, from the bus's card list.
+ACCESS_GRANTED = "granted"
+ACCESS_DENIED = "denied"
 
 
 def signal_reader_event(entry_id: str, address: int) -> str:

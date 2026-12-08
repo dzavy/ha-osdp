@@ -19,6 +19,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.util import dt as dt_util
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -36,11 +37,15 @@ from homeassistant.helpers.selector import (
 )
 
 from .card_format import CARD_FORMATS, DEFAULT_CARD_FORMAT
+from .cards import normalize_card_id
 from .const import (
     COMMON_BAUDRATES,
     CONF_ADDRESS,
     CONF_BAUDRATE,
     CONF_CARD_FORMAT,
+    CONF_CARD_ID,
+    CONF_CARD_READERS,
+    CONF_CARDS,
     CONF_CONTROLLER_NAME,
     CONF_DOOR,
     CONF_INSTALL_MODE,
@@ -62,6 +67,7 @@ _LOGGER = logging.getLogger(__name__)
 
 BY_ID_DIR = "/dev/serial/by-id"
 CONF_READER = "reader"
+CONF_CARD = "card"
 # Form-only fields (not stored).
 CONF_GENERATE_SCBK = "generate_scbk"
 CONF_INSTALL_KEY = "install_key"
@@ -302,9 +308,10 @@ async def _validate_port_unless_ours(
 
 
 class OSDPOptionsFlowHandler(OptionsFlow):
-    """Manage readers on the bus and integration settings."""
+    """Manage the readers on the bus and the cards allowed on them."""
 
     _edit_address: int | None = None
+    _edit_card: str | None = None
 
     @property
     def _readers(self) -> list[dict[str, Any]]:
@@ -322,13 +329,170 @@ class OSDPOptionsFlowHandler(OptionsFlow):
             for r in sorted(self._readers, key=lambda r: r[CONF_ADDRESS])
         ]
 
+    @property
+    def _cards(self) -> list[dict[str, Any]]:
+        return [dict(c) for c in self.config_entry.options.get(CONF_CARDS, [])]
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        menu = ["add_reader"]
+        menu = ["add_card"]
+        if self._cards:
+            menu += ["edit_card", "remove_card"]
+        menu.append("add_reader")
         if self._readers:
             menu += ["edit_reader", "remove_reader"]
         return self.async_show_menu(step_id="init", menu_options=menu)
+
+    # --------------------------------------------------------------------- cards
+
+    def _card_choices(self) -> list[SelectOptionDict]:
+        return [
+            SelectOptionDict(
+                value=c[CONF_CARD_ID],
+                label=f"{c.get(CONF_NAME) or c[CONF_CARD_ID]} ({c[CONF_CARD_ID]})",
+            )
+            for c in sorted(
+                self._cards, key=lambda c: (c.get(CONF_NAME) or "").casefold()
+            )
+        ]
+
+    def _recent_card_choices(self) -> list[SelectOptionDict]:
+        """Unknown cards presented to a reader recently, to pick from."""
+        if self.config_entry.state is not ConfigEntryState.LOADED:
+            return []
+        return [
+            SelectOptionDict(
+                value=recent.card_id,
+                label=f"{recent.card_id} ({recent.reader}, "
+                f"{dt_util.as_local(recent.seen).strftime('%H:%M')})",
+            )
+            for recent in self.config_entry.runtime_data.hub.cards.recent
+        ]
+
+    def _card_schema(self, recent: list[SelectOptionDict] | None) -> vol.Schema:
+        """Add form (offering recently presented cards) or edit form (recent None)."""
+        card_id_selector = (
+            TextSelector()
+            if recent is None
+            else SelectSelector(
+                SelectSelectorConfig(
+                    options=recent, custom_value=True, mode=SelectSelectorMode.DROPDOWN
+                )
+            )
+        )
+        fields: dict[Any, Any] = {
+            vol.Required(CONF_CARD_ID): card_id_selector,
+            vol.Required(CONF_NAME): TextSelector(),
+        }
+        if self._readers:
+            fields[vol.Optional(CONF_CARD_READERS)] = SelectSelector(
+                SelectSelectorConfig(options=self._reader_choices(), multiple=True)
+            )
+        return vol.Schema(fields)
+
+    def _card_from_form(
+        self, user_input: dict[str, Any], replacing: str | None = None
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """A card's stored options from a submitted add/edit form, and any errors."""
+        card_id = normalize_card_id(user_input.get(CONF_CARD_ID) or "")
+        name = (user_input.get(CONF_NAME) or "").strip()
+        card: dict[str, Any] = {CONF_CARD_ID: card_id, CONF_NAME: name or card_id}
+        if readers := sorted(int(a) for a in user_input.get(CONF_CARD_READERS) or ()):
+            card[CONF_CARD_READERS] = readers
+        if not card_id:
+            return card, {CONF_CARD_ID: "card_id_required"}
+        if card_id != replacing and any(
+            c[CONF_CARD_ID] == card_id for c in self._cards
+        ):
+            return card, {CONF_CARD_ID: "card_exists"}
+        return card, {}
+
+    async def async_step_add_card(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            card, errors = self._card_from_form(user_input)
+            if not errors:
+                return self._save(cards=[*self._cards, card])
+
+        return self.async_show_form(
+            step_id="add_card",
+            data_schema=self.add_suggested_values_to_schema(
+                self._card_schema(self._recent_card_choices()), user_input or {}
+            ),
+            errors=errors,
+        )
+
+    async def async_step_edit_card(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            self._edit_card = user_input[CONF_CARD]
+            return await self.async_step_edit_card_details()
+        return self.async_show_form(
+            step_id="edit_card",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CARD): SelectSelector(
+                        SelectSelectorConfig(options=self._card_choices())
+                    )
+                }
+            ),
+        )
+
+    async def async_step_edit_card_details(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        cards = self._cards
+        index = next(i for i, c in enumerate(cards) if c[CONF_CARD_ID] == self._edit_card)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            card, errors = self._card_from_form(user_input, replacing=self._edit_card)
+            if not errors:
+                cards[index] = card
+                return self._save(cards=cards)
+
+        current = cards[index]
+        return self.async_show_form(
+            step_id="edit_card_details",
+            data_schema=self.add_suggested_values_to_schema(
+                self._card_schema(None),
+                user_input
+                or {
+                    **current,
+                    CONF_CARD_READERS: [
+                        str(a) for a in current.get(CONF_CARD_READERS, [])
+                    ],
+                },
+            ),
+            errors=errors,
+            description_placeholders={
+                "name": current.get(CONF_NAME) or current[CONF_CARD_ID]
+            },
+        )
+
+    async def async_step_remove_card(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            remove = set(user_input[CONF_CARDS])
+            return self._save(
+                cards=[c for c in self._cards if c[CONF_CARD_ID] not in remove]
+            )
+        return self.async_show_form(
+            step_id="remove_card",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_CARDS): SelectSelector(
+                        SelectSelectorConfig(options=self._card_choices(), multiple=True)
+                    )
+                }
+            ),
+        )
+
+    # ------------------------------------------------------------------- readers
 
     async def async_step_add_reader(
         self, user_input: dict[str, Any] | None = None

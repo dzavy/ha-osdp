@@ -20,10 +20,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .card_format import DEFAULT_CARD_FORMAT, format_card
+from .cards import CardList
 from .const import (
+    ACCESS_DENIED,
+    ACCESS_GRANTED,
     CONF_ADDRESS,
     CONF_BAUDRATE,
     CONF_CARD_FORMAT,
+    CONF_CARDS,
     CONF_DOOR,
     CONF_INSTALL_MODE,
     CONF_NAME,
@@ -285,6 +289,12 @@ class ReconnectingSerialChannel(osdp.Channel):
                 self._fail(exc)
 
 
+def _bus_settings(entry: ConfigEntry) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The entry's settings other than the card list, which applies without a restart."""
+    options = {k: v for k, v in entry.options.items() if k != CONF_CARDS}
+    return dict(entry.data), options
+
+
 class OSDPHub:
     """One OSDP bus (serial port) with its ControlPanel and readers."""
 
@@ -297,6 +307,9 @@ class OSDPHub:
             ReaderConfig.from_dict(r) for r in entry.options.get(CONF_READERS, [])
         ]
         self._readers_by_address = {r.address: r for r in self.readers}
+        self.cards = CardList(entry.options.get(CONF_CARDS, []))
+        # What the bus was started with, to tell whether a change needs a restart.
+        self._started_with = _bus_settings(entry)
         self.channel = ReconnectingSerialChannel(self.port, self.baudrate)
         self.cp: osdp.ControlPanel | None = None
         # Identity is static; cache it once read so we don't redo the lookup.
@@ -308,6 +321,10 @@ class OSDPHub:
     @property
     def addresses(self) -> list[int]:
         return [r.address for r in self.readers]
+
+    def only_cards_changed(self, entry: ConfigEntry) -> bool:
+        """Whether the entry differs from what the bus runs with only in its cards."""
+        return _bus_settings(entry) == self._started_with
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -457,9 +474,18 @@ class OSDPHub:
 
         if isinstance(event, osdp.events.CardRead):
             tag_id = format_card(event, reader.card_format)
+            card = self.cards.check(tag_id, address, reader.name)
+            _LOGGER.debug(
+                "Card %s on reader %s: access %s",
+                tag_id,
+                address,
+                f"granted ({card.name})" if card else "denied",
+            )
             payload = {
                 "type": EVENT_TYPE_TAG_SCANNED,
                 "tag_id": tag_id,
+                "access": ACCESS_GRANTED if card else ACCESS_DENIED,
+                "card_name": card.name if card else None,
                 "device_id": device.id,
                 "address": address,
                 "reader_no": event.reader_no,

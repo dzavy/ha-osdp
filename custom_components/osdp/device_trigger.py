@@ -10,10 +10,25 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.components.homeassistant.triggers import event as event_trigger
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, EVENT_OSDP, EVENT_TYPE_KEYPRESS, EVENT_TYPE_TAG_SCANNED
+from .const import (
+    ACCESS_DENIED,
+    ACCESS_GRANTED,
+    DOMAIN,
+    EVENT_OSDP,
+    EVENT_TYPE_ACCESS_DENIED,
+    EVENT_TYPE_ACCESS_GRANTED,
+    EVENT_TYPE_KEYPRESS,
+    EVENT_TYPE_TAG_SCANNED,
+)
 
-# Supported trigger types
-TRIGGER_TYPES = {EVENT_TYPE_TAG_SCANNED, EVENT_TYPE_KEYPRESS}
+# Trigger type -> data the osdp_event must carry (besides the device id).
+_TRIGGER_EVENT_DATA: dict[str, dict[str, str]] = {
+    EVENT_TYPE_ACCESS_GRANTED: {CONF_TYPE: EVENT_TYPE_TAG_SCANNED, "access": ACCESS_GRANTED},
+    EVENT_TYPE_ACCESS_DENIED: {CONF_TYPE: EVENT_TYPE_TAG_SCANNED, "access": ACCESS_DENIED},
+    EVENT_TYPE_TAG_SCANNED: {CONF_TYPE: EVENT_TYPE_TAG_SCANNED},
+    EVENT_TYPE_KEYPRESS: {CONF_TYPE: EVENT_TYPE_KEYPRESS},
+}
+TRIGGER_TYPES = list(_TRIGGER_EVENT_DATA)
 
 TRIGGER_SCHEMA = DEVICE_TRIGGER_BASE_SCHEMA.extend(
     {
@@ -33,7 +48,7 @@ async def async_get_triggers(hass: HomeAssistant, device_id: str) -> list[dict[s
     # Only expose triggers for reader devices (not controller)
     for ident_domain, ident in device.identifiers:
         if ident_domain == DOMAIN and ident.startswith("reader_"):
-            for trig_type in sorted(TRIGGER_TYPES):
+            for trig_type in TRIGGER_TYPES:
                 triggers.append(
                     {
                         CONF_PLATFORM: "device",
@@ -58,7 +73,7 @@ async def async_attach_trigger(hass, config, action, trigger_info):
             event_trigger.CONF_EVENT_TYPE: EVENT_OSDP,
             event_trigger.CONF_EVENT_DATA: {
                 CONF_DEVICE_ID: config[CONF_DEVICE_ID],
-                CONF_TYPE: config[CONF_TYPE],
+                **_TRIGGER_EVENT_DATA[config[CONF_TYPE]],
             },
         }
     )
