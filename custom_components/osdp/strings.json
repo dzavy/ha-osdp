@@ -48,13 +48,17 @@
           "address": "Address",
           "name": "Name",
           "scbk": "Secure Channel key (SCBK)",
+          "generate_scbk": "Generate a new random key",
+          "install_key": "Install the key on the reader",
           "door": "Door",
           "card_format": "Card number format"
         },
         "data_description": {
           "scbk": "Optional 16-byte key as 32 hex characters. When set, the connection is encrypted and the reader is only used once the secure channel is up. Leave empty for an unencrypted connection.",
           "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
-          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags."
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags.",
+          "generate_scbk": "Replaces the key above with a new random one. Open the reader again to see it.",
+          "install_key": "Send the key to the reader (osdp_KEYSET). The reader must be in install mode, i.e. still on its factory default key (SCBK-D). Home Assistant switches to the new key and enforces the secure channel once the reader has taken it."
         }
       },
       "edit_reader": {
@@ -68,13 +72,17 @@
         "data": {
           "name": "Name",
           "scbk": "Secure Channel key (SCBK)",
+          "generate_scbk": "Generate a new random key",
+          "install_key": "Install the key on the reader",
           "door": "Door",
           "card_format": "Card number format"
         },
         "data_description": {
           "scbk": "32 hex characters. Clear the field to disable the secure channel.",
           "door": "Optional. The lock, cover or switch of the door this reader controls. Included as `door` in card and key press events.",
-          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags."
+          "card_format": "How the card's bits are turned into the card number (tag ID). Changing it changes the IDs of cards already registered as tags.",
+          "generate_scbk": "Replaces the key above with a new random one. Open the reader again to see it.",
+          "install_key": "Send the key to the reader (osdp_KEYSET). If the reader already has a key, it must be online over the secure channel and the key is changed right away. A reader without a key must be in install mode (on its factory default key, SCBK-D); the key is installed when it next connects. Leave unticked to only change the key Home Assistant uses."
         }
       },
       "remove_reader": {
@@ -87,7 +95,10 @@
     "error": {
       "duplicate": "A reader with this address already exists.",
       "invalid_scbk": "The key must be exactly 32 hexadecimal characters.",
-      "weak_scbk": "This key can't be used: all zeros and the default key SCBK-D (303132…3F) are rejected. Use a key unique to this reader."
+      "weak_scbk": "This key can't be used: all zeros and the default key SCBK-D (303132…3F) are rejected. Use a key unique to this reader.",
+      "key_required": "Enter a key, or tick “Generate a new random key”, to install it on the reader.",
+      "not_secure": "The reader must be online over the secure channel to change its key. Untick “Install the key on the reader” to only change the key Home Assistant uses.",
+      "keyset_failed": "The reader did not accept the new key. Home Assistant keeps using the old one."
     }
   },
   "entity": {

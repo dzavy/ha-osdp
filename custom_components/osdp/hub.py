@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from functools import lru_cache
 import logging
@@ -15,6 +16,7 @@ from homeassistant.components import tag
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .card_format import DEFAULT_CARD_FORMAT, format_card
@@ -23,6 +25,7 @@ from .const import (
     CONF_BAUDRATE,
     CONF_CARD_FORMAT,
     CONF_DOOR,
+    CONF_INSTALL_MODE,
     CONF_NAME,
     CONF_PORT,
     CONF_READERS,
@@ -31,6 +34,7 @@ from .const import (
     EVENT_OSDP,
     EVENT_TYPE_KEYPRESS,
     EVENT_TYPE_TAG_SCANNED,
+    KEYSET_TIMEOUT,
     reader_identifier,
     signal_reader_event,
 )
@@ -85,6 +89,10 @@ class OSDPSetupError(Exception):
     """libosdp refused the reader configuration."""
 
 
+class KeyChangeError(HomeAssistantError):
+    """A new secure channel key could not be installed on a reader."""
+
+
 @dataclass(frozen=True)
 class ReaderConfig:
     """Configuration of one reader (peripheral device) on the bus."""
@@ -94,6 +102,18 @@ class ReaderConfig:
     scbk: str | None = None
     door: str | None = None
     card_format: str = DEFAULT_CARD_FORMAT
+    install_mode: bool = False
+
+    @property
+    def flags(self) -> list[osdp.LibFlag]:
+        """libosdp flags for this reader."""
+        if not self.scbk:
+            return []
+        if self.install_mode:
+            # libosdp tries the key, falls back to SCBK-D and then installs the
+            # key with osdp_KEYSET. Notifications tell us when that is done.
+            return [osdp.LibFlag.InstallMode, osdp.LibFlag.EnableNotification]
+        return [osdp.LibFlag.EnforceSecure]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ReaderConfig:
@@ -104,6 +124,7 @@ class ReaderConfig:
             scbk=data.get(CONF_SCBK) or None,
             door=data.get(CONF_DOOR) or None,
             card_format=data.get(CONF_CARD_FORMAT) or DEFAULT_CARD_FORMAT,
+            install_mode=bool(data.get(CONF_SCBK) and data.get(CONF_INSTALL_MODE)),
         )
 
 
@@ -280,6 +301,9 @@ class OSDPHub:
         self.cp: osdp.ControlPanel | None = None
         # Identity is static; cache it once read so we don't redo the lookup.
         self._identities: dict[int, ReaderIdentity] = {}
+        # Key changes waiting for the reader to acknowledge osdp_KEYSET.
+        self._keyset_waiters: dict[int, asyncio.Future[osdp.CompletionStatus]] = {}
+        self._key_installed: set[int] = set()
 
     @property
     def addresses(self) -> list[int]:
@@ -302,7 +326,7 @@ class OSDPHub:
                 channel=self.channel,
                 scbk=bytes.fromhex(r.scbk) if r.scbk else None,
                 name=r.name,
-                flags=[osdp.LibFlag.EnforceSecure] if r.scbk else [],
+                flags=r.flags,
                 baud_rate=self.baudrate,
             )
             for r in self.readers
@@ -313,6 +337,7 @@ class OSDPHub:
             )
         except Exception as exc:  # libosdp raises a bare Exception
             raise OSDPSetupError(str(exc)) from exc
+        self.cp.set_command_completion_handler(self._command_completion_handler)
         self.cp.start()
 
     def stop(self) -> None:
@@ -344,10 +369,84 @@ class OSDPHub:
             _LOGGER.exception("Failed to dispatch OSDP event %s", event)
         return 0
 
+    def _command_completion_handler(
+        self, address: int, command: osdp.Command, status: osdp.CompletionStatus
+    ) -> None:
+        """Called by libosdp on its own thread when a submitted command settles."""
+        if isinstance(command, osdp.commands.Keyset):
+            self.hass.loop.call_soon_threadsafe(
+                self._async_keyset_done, address, status
+            )
+
+    @callback
+    def _async_keyset_done(self, address: int, status: osdp.CompletionStatus) -> None:
+        if (waiter := self._keyset_waiters.pop(address, None)) and not waiter.done():
+            waiter.set_result(status)
+
+    @callback
+    def _async_handle_notification(
+        self, address: int, note: osdp.events.Notification
+    ) -> None:
+        """Finish provisioning once a reader runs the secure channel on its new key."""
+        reader = self._readers_by_address.get(address)
+        if (
+            reader is None
+            or not reader.install_mode
+            or note.type is not osdp.NotificationType.SecureChannelStatus
+            or not note.active
+            or note.scbk_d
+            or address in self._key_installed
+        ):
+            return
+        self._key_installed.add(address)
+        _LOGGER.info("Secure channel key installed on reader %s", address)
+        readers = [
+            {k: v for k, v in r.items() if k != CONF_INSTALL_MODE}
+            if int(r[CONF_ADDRESS]) == address
+            else r
+            for r in self.entry.options.get(CONF_READERS, [])
+        ]
+        # Reloads the entry, which now enforces the secure channel.
+        self.hass.config_entries.async_update_entry(
+            self.entry, options={**self.entry.options, CONF_READERS: readers}
+        )
+
+    async def async_change_key(self, address: int, scbk: bytes) -> None:
+        """Install a new key on a reader over its current secure channel.
+
+        On success libosdp already uses the new key; the caller must store it.
+        """
+        cp = self.cp
+        if cp is None or address not in self._readers_by_address:
+            raise KeyChangeError("The reader is not running")
+        if not cp.is_sc_active(address):
+            raise KeyChangeError("The reader is not online over the secure channel")
+        if address in self._keyset_waiters:
+            raise KeyChangeError("A key change is already in progress")
+        waiter = self.hass.loop.create_future()
+        self._keyset_waiters[address] = waiter
+        try:
+            queued = await self.hass.async_add_executor_job(
+                self.submit_command, address, osdp.commands.Keyset(data=scbk)
+            )
+            if not queued:
+                raise KeyChangeError("The key change could not be queued")
+            async with asyncio.timeout(KEYSET_TIMEOUT):
+                status = await waiter
+        except TimeoutError as exc:
+            raise KeyChangeError("The reader did not answer") from exc
+        finally:
+            self._keyset_waiters.pop(address, None)
+        if status is not osdp.CompletionStatus.Ok:
+            raise KeyChangeError(f"The reader did not accept the key ({status.name})")
+
     @callback
     def _async_handle_event(self, address: int, event: osdp.Event) -> None:
         """Process a PD event on the event loop."""
         _LOGGER.debug("Reader %s event: %s", address, event)
+        if isinstance(event, osdp.events.Notification):
+            self._async_handle_notification(address, event)
+            return
         devreg = dr.async_get(self.hass)
         device = devreg.async_get_device_by_identifier(
             reader_identifier(self.entry.entry_id, address), self.entry.entry_id
