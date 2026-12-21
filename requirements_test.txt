@@ -2,4 +2,3 @@ pytest-homeassistant-custom-component
 libosdp>=4.0.0,<5
 pyserial>=3.5
 ouilookup>=0.3.1
-habluetooth<10  # pytest-homeassistant-custom-component patches habluetooth.util.recover_adapter, removed in 10.0

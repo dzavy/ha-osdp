@@ -25,6 +25,17 @@ from custom_components.osdp.const import (
 PORT = "/dev/serial/by-id/usb-test-if00"
 
 
+@pytest.fixture(autouse=True, scope="session")
+def mock_bluetooth_adapters() -> Generator[None]:
+    """Override the HA plugin's bluetooth hardware mock.
+
+    This integration never touches bluetooth, and the plugin's version patches
+    habluetooth internals that move between releases (habluetooth 10 removed
+    ``habluetooth.util.recover_adapter``), which breaks every test at setup.
+    """
+    yield
+
+
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable custom integrations in all tests."""
